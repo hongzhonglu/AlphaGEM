@@ -267,6 +267,30 @@ Gapfill gene alignments stop on external command failure and publish their
 output only after success. BLAST comment lines and valid empty results are
 handled explicitly; malformed results stop the run. The bit-score cutoff remains 200.
 
+`--verify-gapfill-gpr` is an **opt-in export check**. It compares new gapfill
+reactions with the original template (ID, coefficients and compartments) and
+the normalized target FASTA. A non-target template ID invalidates its required
+AND branch; other OR branches survive. If none survive, the reaction stays
+in the network with an empty GPR and the note `model_only_gapfill`. Existing
+draft reactions are never converted this way. Unexplained IDs, ambiguous
+template/target collisions and template mismatches stop the verified export.
+Both JSON and SBML are reloaded and checked before publication.
+
+`working/<name>/<name>-gapfill-gpr.json` records the original and exported
+rules, non-target IDs and newly orphaned genes removed from the gene inventory.
+`target_gpr_gapfill` means the retained rule contains only target IDs. It
+does not validate assigning those proteins to distinct subunits. Inspect
+`repeated_and_targets` for possible role reuse. Removing unsupported rules
+can reduce knockout coverage. Omit the flag to use the legacy export.
+
+To verify archived models without rerunning reconstruction, use
+`conda run -n AlphaGEM python scripts/replay_gapfill_gpr.py RUN_DIR NEW_DIR`.
+The run directory must contain `index-pin.json`, `gene-provenance.json`, and
+`b1/final/<strain>/{summary.json,reactions.jsonl}`; the indexed model,
+normalized FASTA and pre-gapfill YAML must still be available. The command
+writes `NEW_DIR/<strain>/{model.json,audit.json}` after COPT verifies the
+network and objective. Use `--strain NAME` to restrict the replay.
+
  ## Examples: #
   - **Structure alignment mode (default)**
   
