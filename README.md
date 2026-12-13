@@ -138,6 +138,36 @@ It need to create two enviroment as DeepECtransformer uses the old version of py
 
 Test:
 ======
+
+   ## Run with only a protein FASTA #
+
+      conda run --no-capture-output -n AlphaGEM python AlphaGEM.py --fasta path/to/proteins.faa
+
+   Run from the repository root with the runtime resources installed. The
+   CLI selects PLMSearch, chooses a reference, and prints a fresh run name.
+   Look in `working/<name>/` for the final model as `<name>-GEM.json`
+   and `<name>-GEM.xml`. Use the explicit options below for a fixed
+   comparison or to select a different workflow.
+
+   Protein identifiers must be unique after normalization (for UniProt
+   headers the second pipe-delimited field is used). Lowercase sequences
+   are uppercased and a terminal stop marker is removed. Empty sequences,
+   internal stops and nucleotide-only inputs are rejected.
+
+   **Automatic reference selection.** Only references with a FASTA, gene
+   mapping, BLAST protein indices, PLM embedding and model are compared.
+   DIAMOND searches a pooled reference FASTA with anonymous headers, E-value
+   at most `1e-5`, and no hit-count limit. For each reference, pairs are
+   greedily selected by decreasing bit score, breaking ties by decreasing
+   identical residues divided by the longer protein length and then by
+   anonymous IDs. Each protein is counted at most once per comparison.
+   Twice the sum of these fractions divided by the combined protein count
+   gives the ranking score. Ties favor the alphabetically first reference.
+   No available reference or no hit stops selection. Scores are similarity
+   measures, not probabilities or evidence of shared physiology. The
+   `reference_selection.json` file records the choice, scores, counts and
+   FASTA hashes. An explicit `--refname` skips the search and records the
+   override. Structure mode still requires the matching structure assets.
    
    ## Create GEM for _C. albicans_ #
    
@@ -184,16 +214,16 @@ Usage:
   - **--ensemble-threshold**: Minimum combined evidence score (default `0.4`, range 0–0.8).
   - **--annotation-db**, **--specificity-scores**: Experimental SQLite database and matching score JSON.
   - **--specificity-threshold**, **--specificity-margin**: Experimental pair score and ranking margin (defaults `0.8` and `0.1`, not calibrated probabilities).
-  - **--mode**: Workflow mode. Default: `structure_alignment`. Choices: `structure_alignment`, `plmsearch`
+  - **--mode**: `plmsearch` by default; `structure_alignment` when a structure directory or mapping list is supplied. Explicit mode takes precedence.
   - **--plm-threshold**, **--plm-score**: PLMSearch homolog score, fraction from 0 to 1. Default: `0.8`.
   - **--plm-coverage**: Minimum pairwise BLAST alignment coverage of both proteins in a PLM candidate. Default: `0.5`.
   - **--plm-identity**: Minimum pairwise BLAST identity of a PLM candidate, in percent (0–100). Default: `20`.
   - **--bbh-coverage**: Minimum query coverage in each direction of the independent BLAST search. Default: `0.25`.
   - **--bbh-identity**: Minimum identity for the independent BLAST best-hit branch, in percent. Default: `60`.
   - **--bbh-direction**: `direct` (default, includes one-way best hits) or `bidirect` (reciprocal best hits only).
-  - **--refname**: Reference species. Choices: `ecoli`, `yeast`, `strco`, `human`, `synechocystis`. Required
-  - **--name**: Job/species name used to create `working/<name>`. Required
-  - **--fasta**: Target species FASTA file path. Required
+  - **--refname**: Optional reference override. Choices: `ecoli`, `yeast`, `strco`, `human`, `synechocystis`.
+  - **--name**: Optional job name used to create `working/<name>`; otherwise a fresh `gem_...` directory is created.
+  - **--fasta**: Target protein FASTA file path. Required.
   - **--list**: Path to a list file of structures and gene names. Default: empty
   - **--structure**: Directory containing structure files. Default: empty
   - **--cleanuse**: Whether CLEAN has been used. To enable, pass `--cleanuse True`; to disable, omit the flag
