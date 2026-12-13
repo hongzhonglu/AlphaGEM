@@ -3,6 +3,7 @@
 import json
 import pickle
 
+import pandas as pd
 import pytest
 
 from src.direct_function import Catalogue, Evidence, decide, run_direct_function
@@ -76,12 +77,28 @@ def test_staging_preserves_protein_and_source_states_no_or_rule(run):
     proteins = [json.loads(l) for l in (out / "protein_status.jsonl").read_text().splitlines()]
     assert proteins[1]["tools"] == dict(clean="filtered", deepec="no_hit", eggnog="not_run",
                                          plmsearch="not_run")
-    assert proteins[2]["tools"]["clean"] == "not_submitted"
+    assert proteins[2]["tools"] == dict(clean="not_submitted", deepec="not_submitted",
+                                         eggnog="not_run", plmsearch="not_run")
     row = json.loads((out / "decisions.jsonl").read_text())
     assert row["gene_id"] == "g1" and row["rhea"] == "10" and row["decision"] == "accept"
     assert "gpr" not in row
     with pytest.raises(FileExistsError):
         run_direct_function(**run)
+
+
+def test_eggnog_export_scope_is_distinct_from_submission_and_no_hit(run):
+    run["disabled"] = []
+    pd.DataFrame({"protein": ["g1"], "Rec": ["R00001"]}).to_excel(
+        run["work_dir"] / "eggec2sample.xlsx", index=False)
+    pd.DataFrame({"Query": ["g3"], "ID": ["P1"], "Rhea_id": ["10"]}).to_excel(
+        run["work_dir"] / "sample_rheaid_plmsearch.xlsx", index=False)
+    report = run_direct_function(**run)
+    assert report["tools"]["eggnog"] == {"evidence": 1, "no_hit": 1, "outside_export_subset": 1}
+    proteins = [json.loads(line) for line in (run["output_dir"] / "protein_status.jsonl").read_text().splitlines()]
+    assert proteins[1]["tools"]["eggnog"] == "no_hit"
+    assert proteins[2]["tools"] == dict(clean="not_submitted", deepec="not_submitted",
+                                         eggnog="outside_export_subset", plmsearch="evidence")
+    assert proteins[2]["decision"] == "reject"
 
 
 def test_missing_or_truncated_tools_fail_without_publication(run):

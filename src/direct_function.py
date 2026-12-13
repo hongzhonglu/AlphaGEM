@@ -184,7 +184,8 @@ def _collect(work, name, disabled):
                 raise ValueError(f"{tool} failed: missing/empty required result {path}")
             hashes[path.name] = file_digest(path)
 
-    # eggNOG summaries are filtered to homoleft, while PLM queried the full FASTA.
+    # Both eggNOG and PLM query the full FASTA. Only eggNOG's export is
+    # restricted to homoleft, so its input and output ID spaces differ.
     calls = defaultdict(set)
     seen = defaultdict(set)
     filtered = defaultdict(set)
@@ -252,6 +253,26 @@ def _collect(work, name, disabled):
     return targets, left, calls, filtered, hashes, disabled
 
 
+def _tool_states(gene, left, evidence, filtered, off):
+    has_hit = {claim.source for claim in evidence}
+    states = {}
+    for tool in TOOLS:
+        if tool in off:
+            status = "not_run"
+        elif gene not in left and tool == "eggnog":
+            status = "outside_export_subset"
+        elif gene not in left and tool in ("clean", "deepec"):
+            status = "not_submitted"
+        elif tool in has_hit:
+            status = "evidence"
+        elif tool in filtered:
+            status = "filtered"
+        else:
+            status = "no_hit"
+        states[tool] = status
+    return states
+
+
 def _compare(path, accepted):
     frame = pd.read_excel(path, dtype=str, keep_default_na=False)
     old = {(g, r) for r, rule in zip(frame["rhea"], frame["reaction"])
@@ -281,20 +302,8 @@ def run_direct_function(name, *, work_dir, resource_root, output_dir, compare_le
             for gene in sorted(targets):
                 evidence = calls[gene]
                 rows, unused = decide(gene, evidence, catalogue)
-                has_hit = {claim.source for claim in evidence}
-                states = {}
-                for tool in TOOLS:
-                    if tool in off:
-                        status = "not_run"
-                    elif tool != "plmsearch" and gene not in left:
-                        status = "not_submitted"
-                    elif tool in has_hit:
-                        status = "evidence"
-                    elif tool in filtered[gene]:
-                        status = "filtered"
-                    else:
-                        status = "no_hit"
-                    states[tool] = status
+                states = _tool_states(gene, left, evidence, filtered[gene], off)
+                for tool, status in states.items():
                     counts[tool][status] += 1
                 selected = []
                 for row in rows:

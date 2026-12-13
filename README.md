@@ -189,9 +189,13 @@ Test:
    per-tool counts, input fingerprints and optional deltas. Missing required
    files, foreign target IDs and incomplete dense outputs are errors; no result
    directory is published. Use `--disable TOOL` explicitly for a tool not run.
-   A verified empty nonhomolog worklist marks all tools as not run. For sparse
-   eggNOG/PLM tables, `no_hit` means no usable assertion in the saved table,
-   not experimental absence of function. eggNOG uses only its KEGG route.
+   A verified empty nonhomolog worklist marks all tools as not run.
+   CLEAN and DeepEC query only the homoleft subset (`not_submitted` outside
+   it). PLM and eggNOG query the full FASTA, but eggNOG exports only homoleft
+   rows. Its `outside_export_subset` status says nothing about raw hits.
+   Within the sparse eggNOG/PLM export scope, `no_hit` means no usable assertion
+   in the saved table, not experimental absence of function. eggNOG uses only
+   its KEGG route.
 
    Only a singleton non-generic mapping can establish a specific reaction.
    A broader EC, KEGG or external accession can contribute to **one** uniquely
