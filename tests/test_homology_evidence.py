@@ -51,6 +51,33 @@ def test_foreign_target_is_a_run_error(evidence):
                              {"g"}, PlmsearchSettings()))
 
 
+@pytest.mark.parametrize("defect", ["missing", "truncated", "mixed_reverse"])
+def test_invalid_search_cannot_publish_a_new_matrix(evidence, tmp_path, defect):
+    work = tmp_path / "query"
+    work.mkdir()
+    for path, name in zip(evidence, [
+        "query_ss_predictor_filter0.8", "query_ss_0.8_blast_results.csv",
+        "bbh_cov.csv", "bbh2_cov.csv",
+    ]):
+        path.rename(work / name)
+    (work / "query.fasta").write_text(">g\nPGKH\n>h\nAGTF\n")
+    data = tmp_path / "data_available"
+    data.mkdir()
+    pd.DataFrame({"Entry": ["A", "B", "C"],
+                  "Gene Names (ordered locus)": ["a", "b", None]}).to_excel(data / "ref.xlsx")
+    reverse = work / "bbh2_cov.csv"
+    if defect == "missing":
+        reverse.unlink()
+    elif defect == "truncated":
+        reverse.write_text("gene,subject,PID,COV,eVal,bitScore\nA,g,72\n")
+    else:
+        reverse.write_text("gene,subject,PID,COV,eVal,bitScore\nA,other,72,0.4,0.001,14\n")
+    output = tmp_path / "results"
+    with pytest.raises((FileNotFoundError, ValueError)):
+        b1.produce_matrix(work, "ref", PlmsearchSettings(), output, resource_root=tmp_path)
+    assert not output.exists()
+
+
 def test_nested_rules_need_distinct_target_genes():
     reaction = cobra.Reaction("R")
     reaction.gene_reaction_rule = "(a or b) and (c or d)"

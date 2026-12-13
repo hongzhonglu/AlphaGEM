@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 def fraction(value):
@@ -62,8 +63,8 @@ def file_sha256(path):
 
 
 def run_homolog_search(name, refname, settings):
-    from . import cov_filter, generate_list, mkdir, plmsearch, ss_predict_choose
-    import pandas as pd
+    from . import cov_filter, generate_list, plmsearch, ss_predict_choose
+    from .homology_evidence import produce_matrix
 
     work = Path("working") / name
     manifest_path = work / "plmsearch_parameters.json"
@@ -98,14 +99,25 @@ def run_homolog_search(name, refname, settings):
         plm_hits = cov_filter.cov_filter(name, refname, score, cov, identity)
         cov_filter.bbh(name, refname, score, bcov, bid, direction)
         cov_filter.merge(name, refname, score, cov, identity, bcov, bid, direction)
-        mkdir.mvfile(name, refname, score, cov, identity, bcov, bid, direction)
+        # Keep legacy intermediate reports, but derive the builder's actual
+        # matrix and the decision log directly from this run's search tables.
         matrix_path = work / f"matrix_homolog{name}.xlsx"
-        matrix = pd.read_excel(matrix_path).iloc[:, -2:].drop_duplicates()
+        with TemporaryDirectory(dir=work) as temp:
+            stage = Path(temp) / "screen"
+            result = produce_matrix(work, refname, settings, stage)
+            inputs = result["inputs"].copy()
+            for source in (work / f"{name}.fasta", Path(f"data_available/{refname}.xlsx")):
+                if inputs.pop(str(source)) != manifest["input_sha256"][str(source)]:
+                    raise ValueError(f"Input changed during search: {source}")
+            (stage / "pairs.jsonl").replace(work / "homology_pairs.jsonl")
+            (stage / matrix_path.name).replace(matrix_path)
         manifest.update(status="completed", counts={
-            "plm_blast_pairs": len(plm_hits), "merged_pairs": len(matrix),
-            "reference_genes": int(matrix.iloc[:, 0].nunique()),
-            "target_genes": int(matrix.iloc[:, 1].nunique()),
-        }, matrix_sha256=file_sha256(matrix_path))
+            "plm_blast_pairs": len(plm_hits),
+            **{k: result[k] for k in ("merged_pairs", "reference_genes", "target_genes")},
+        }, matrix_sha256=result["outputs"][matrix_path.name],
+            homology_pairs_sha256=result["outputs"]["pairs.jsonl"],
+            pair_sources=result["pair_sources"],
+            search_tables_sha256={Path(p).name: digest for p, digest in inputs.items()})
     except Exception as error:
         manifest.update(status="failed", error=str(error))
         raise

@@ -125,7 +125,7 @@ def test_transfer_does_not_create_fake_genes_from_locus_prefixes(module_name):
 
 @pytest.mark.parametrize("fail", [False, True])
 def test_all_cli_settings_reach_stages_and_manifest(tmp_path, monkeypatch, fail):
-    from src import generate_list, mkdir, plmsearch
+    from src import generate_list, plmsearch
     monkeypatch.chdir(tmp_path)
     settings = parse("--plm-threshold", ".85", "--plm-coverage", ".6", "--plm-identity", "35",
                      "--bbh-coverage", ".7", "--bbh-identity", "55", "--bbh-direction", "bidirect")
@@ -136,11 +136,20 @@ def test_all_cli_settings_reach_stages_and_manifest(tmp_path, monkeypatch, fail)
                  tmp_path / "working/yeast_embedding.pkl", tmp_path / "plmsearchtools/model/plmsearch.sav"]:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"fixture")
-    pd.DataFrame({0: ["Y1"], 1: ["target"]}).to_excel(work / "matrix_homologtest.xlsx")
+    (work / "test.fasta").write_text(">sp|target|target\nAAAA\n")
+    pd.DataFrame({"Entry": ["ref"], "Gene Names (ordered locus)": ["Y1"]}).to_excel(
+        tmp_path / "data_available/yeast.xlsx", index=False)
+    (work / "test_ss_predictor_filter0.85").write_text("sp|target|target\tref\t0.9\n")
+    (work / "test_ss_0.85_blast_results.csv").write_text(
+        "Gene1,Gene2,Identity,COV1,COV2,E-value,Score\nY1,target,36,0.8,0.7,0.01,20\n")
+    for name in ("bbh_cov.csv", "bbh2_cov.csv"):
+        (work / name).write_text("gene,subject,PID,COV,eVal,bitScore\n")
+    matrix = work / "matrix_homologtest.xlsx"
+    matrix.write_text("stale invalid matrix")
     stages = []
     for module, name in [(generate_list, "generare_list_without_structure"), (plmsearch, "ss_predictor"),
                          (ss_predict_choose, "ss_predict_choose"), (cov_filter, "result_blast"),
-                         (cov_filter, "cov_filter"), (cov_filter, "bbh"), (cov_filter, "merge"), (mkdir, "mvfile")]:
+                         (cov_filter, "cov_filter"), (cov_filter, "bbh"), (cov_filter, "merge")]:
         mock = Mock(return_value=pd.DataFrame({"Gene1": ["Y1"]}))
         monkeypatch.setattr(module, name, mock)
         stages.append(mock)
@@ -153,11 +162,14 @@ def test_all_cli_settings_reach_stages_and_manifest(tmp_path, monkeypatch, fail)
         stages[1].assert_called_once_with("yeast", "test", .85)
         stages[4].assert_called_once_with("test", "yeast", .85, .6, 35)
         stages[5].assert_called_once_with("test", "yeast", .85, .7, 55, "bidirect")
-        for stage in stages[6:]:
-            stage.assert_called_once_with("test", "yeast", .85, .6, 35, .7, 55, "bidirect")
+        stages[6].assert_called_once_with("test", "yeast", .85, .6, 35, .7, 55, "bidirect")
+        assert pd.read_excel(matrix).iloc[:, -2:].values.tolist() == [["Y1", "target"]]
+        assert json.loads((work / "homology_pairs.jsonl").read_text())["support"] == ["plm_pair"]
     manifest = json.loads((work / "plmsearch_parameters.json").read_text())
     assert manifest["parameters"] == settings.__dict__
     assert manifest["status"] == ("failed" if fail else "completed")
     assert len(manifest["input_sha256"]) == 6
     if not fail:
         assert manifest["counts"]["merged_pairs"] == 1
+        assert len(manifest["search_tables_sha256"]) == 4
+        assert manifest["pair_sources"] == {"plm_pair": 1}

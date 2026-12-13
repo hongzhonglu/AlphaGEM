@@ -1,4 +1,4 @@
-"""Replay PLM/BLAST pair decisions and project evidence onto reference GPRs.
+"""Produce homolog pairs from current PLM/BLAST tables or audit archived transfer.
 
 No re-search, fitting, or phenotype labels. The historical homolog matrix is
 used *only* as a regression check. GPR eligibility here means that distinct
@@ -42,7 +42,10 @@ def _hit_table(path, required):
         rows = csv.DictReader(stream)
         if not required.issubset(rows.fieldnames or []):
             raise ValueError(f"Incomplete hit table: {path}")
-        yield from rows
+        for row in rows:
+            if None in row or any(not (row[k] or "").strip() for k in required):
+                raise ValueError(f"Incomplete hit at {path}:{rows.line_num}")
+            yield row
 
 
 def _best_hits(rows, minimum):
@@ -93,7 +96,14 @@ def decide_pairs(plm, aligned, forward, reverse, loci, targets, settings):
     best_fields = {"gene", "subject", "PID", "COV", "eVal", "bitScore"}
     hits = list(_hit_table(forward, best_fields))
     best = _best_hits(hits, settings.bbh_coverage)
-    back = _best_hits(_hit_table(reverse, best_fields), settings.bbh_coverage)
+
+    def reverse_hits():
+        for row in _hit_table(reverse, best_fields):
+            if row["gene"] not in loci or row["subject"] not in targets:
+                raise ValueError(f"Foreign reverse hit: {row['gene']}, {row['subject']}")
+            yield row
+
+    back = _best_hits(reverse_hits(), settings.bbh_coverage)
     for hit in hits:
         target, accession = hit["gene"], hit["subject"]
         locus = loci[accession]
@@ -228,6 +238,59 @@ def _write_json(stream, row):
     stream.write(json.dumps(row, allow_nan=False, sort_keys=True) + "\n")
 
 
+def produce_matrix(work_dir, ref, settings, output_dir, *, resource_root="."):
+    """Screen this search alone. No previous matrix, draft, manifest or model is read."""
+    work, output = Path(work_dir), Path(output_dir)
+    name = work.name
+    if not ref or Path(ref).name != ref:
+        raise ValueError("Invalid reference name")
+    if output.exists():
+        raise FileExistsError(output)
+    for x in (settings.threshold, settings.coverage, settings.bbh_coverage):
+        fraction(x)
+    for x in (settings.identity, settings.bbh_identity):
+        percent(x)
+    if settings.bbh_direction not in {"direct", "bidirect"}:
+        raise ValueError("Unknown best hit direction")
+
+    fasta = work / f"{name}.fasta"
+    loci_table = Path(resource_root) / "data_available" / f"{ref}.xlsx"
+    inputs = [work / f"{name}_ss_predictor_filter{settings.threshold}",
+              work / f"{name}_ss_{settings.threshold}_blast_results.csv",
+              work / "bbh_cov.csv", work / "bbh2_cov.csv"]
+    hashes = {str(path): file_sha256(path) for path in [fasta, loci_table, *inputs]}
+    output.parent.mkdir(parents=True, exist_ok=True)
+
+    target_list = []
+    for record in SeqIO.parse(fasta, "fasta"):
+        if not record.seq or not record.id or not _protein(record.id):
+            raise ValueError("Missing target sequence or identifier")
+        target_list.append(_protein(record.id))
+    targets = set(target_list)
+    if len(target_list) != len(targets) or not targets:
+        raise ValueError("Duplicate or missing target IDs")
+    loci = load_reference_loci(ref, resource_root=resource_root)
+
+    support = Counter()
+    accepted = []
+    with TemporaryDirectory(dir=output.parent) as temp:
+        stage = Path(temp)
+        with (stage / "pairs.jsonl").open("w") as stream:
+            for pair in decide_pairs(*inputs, loci, targets, settings):
+                support["+".join(pair["support"]) or "rejected"] += 1
+                if pair["support"]:
+                    accepted.append((pair["reference_gene"], pair["target_gene"]))
+                _write_json(stream, pair)
+        matrix = stage / f"matrix_homolog{name}.xlsx"
+        pd.DataFrame(accepted, columns=[0, 1]).to_excel(matrix)
+        result = dict(pair_sources=dict(support), merged_pairs=len(accepted),
+                      reference_genes=len({r for r, _ in accepted}),
+                      target_genes=len({t for _, t in accepted}), inputs=hashes,
+                      outputs={path.name: file_sha256(path) for path in stage.iterdir()})
+        stage.rename(output)
+    return result
+
+
 def adjudicate(work_dir, reference_model, output_dir, *, resource_root="."):
     """Validate and replay a completed search in a new directory, never in place."""
     work, template, output = map(Path, (work_dir, reference_model, output_dir))
@@ -238,62 +301,43 @@ def adjudicate(work_dir, reference_model, output_dir, *, resource_root="."):
     if name != work.name or not ref or Path(ref).name != ref or info["status"] != "completed":
         raise ValueError("Expected completed PLM manifest for this workspace")
     settings = PlmsearchSettings(**info["parameters"])
-    for x in (settings.threshold, settings.coverage, settings.bbh_coverage):
-        fraction(x)
-    for x in (settings.identity, settings.bbh_identity):
-        percent(x)
-    if settings.bbh_direction not in {"direct", "bidirect"}:
-        raise ValueError("Unknown best hit direction")
-
-    fasta = work / f"{name}.fasta"
-    loci_table = root / "data_available" / f"{ref}.xlsx"
     matrix = work / f"matrix_homolog{name}.xlsx"
     draft_path = work / f"model2{name}.yml"
-    inputs = [work / f"{name}_ss_predictor_filter{settings.threshold}",
-              work / f"{name}_ss_{settings.threshold}_blast_results.csv",
-              work / "bbh_cov.csv", work / "bbh2_cov.csv"]
-    hashes = {path: file_sha256(path) for path in
-              [manifest, template, matrix, fasta, loci_table, draft_path, *inputs]}
-    for path, expected in [
-        (matrix, info["matrix_sha256"]),
-        (fasta, info["input_sha256"][f"working/{name}/{name}.fasta"]),
-        (loci_table, info["input_sha256"][f"data_available/{ref}.xlsx"]),
-    ]:
-        if hashes[path] != expected:
+    hashes = {str(path): file_sha256(path) for path in [manifest, template, matrix, draft_path]}
+    expected = {
+        matrix: info["matrix_sha256"],
+        work / f"{name}.fasta": info["input_sha256"][f"working/{name}/{name}.fasta"],
+        root / f"data_available/{ref}.xlsx": info["input_sha256"][f"data_available/{ref}.xlsx"],
+    }
+    for path, digest in expected.items():
+        if file_sha256(path) != digest:
             raise ValueError(f"Input changed since this run: {path}")
     if output.exists():
         raise FileExistsError(output)
     output.parent.mkdir(parents=True, exist_ok=True)
-
-    target_list = [_protein(r.id) for r in SeqIO.parse(fasta, "fasta")]
-    targets = set(target_list)
-    if len(target_list) != len(targets) or not targets:
-        raise ValueError("Duplicate or missing target IDs")
-    loci = load_reference_loci(ref, resource_root=root)
-    draft = _draft_gprs(draft_path)
-    model = _template(template.resolve(), hashes[template])
-    if not draft or not set(draft) <= set(model.reactions.list_attr("id")):
-        raise ValueError("Draft reactions do not match reference")
-
-    support = Counter()
     reactions = Counter()
     migration = Counter()
     mapping = defaultdict(set)
     with TemporaryDirectory(dir=output.parent) as temp:
-        stage = Path(temp)
-        with (stage / "pairs.jsonl").open("w") as stream:
-            for pair in decide_pairs(*inputs, loci, targets, settings):
-                support["+".join(pair["support"]) or "rejected"] += 1
-                if pair["support"]:
-                    mapping[pair["reference_gene"]].add(pair["target_gene"])
-                _write_json(stream, pair)
-        accepted = {(r, t) for r, genes in mapping.items() for t in genes}
+        stage = Path(temp) / "replay"
+        result = produce_matrix(work, ref, settings, stage, resource_root=root)
+        hashes.update(result["inputs"])
+        for filename, expected_hash in info.get("search_tables_sha256", {}).items():
+            if hashes[str(work / filename)] != expected_hash:
+                raise ValueError(f"Input changed since this run: {filename}")
+        fresh = pd.read_excel(stage / matrix.name, dtype=str, keep_default_na=False)
+        accepted = set(fresh[[0, 1]].itertuples(index=False, name=None))
         old = pd.read_excel(matrix, dtype=str, keep_default_na=False)
         expected = set(old[[0, 1]].itertuples(index=False, name=None))
         if accepted != expected:
             raise ValueError(f"Evidence mismatch: {len(expected - accepted)} missing; "
                              f"{len(accepted - expected)} new")
-        pd.DataFrame(sorted(accepted), columns=[0, 1]).to_excel(stage / matrix.name)
+        for locus, target in accepted:
+            mapping[locus].add(target)
+        draft = _draft_gprs(draft_path)
+        model = _template(template.resolve(), hashes[str(template)])
+        if not draft or not set(draft) <= set(model.reactions.list_attr("id")):
+            raise ValueError("Draft reactions do not match reference")
 
         with (stage / "reactions.jsonl").open("w") as stream:
             for reaction in model.reactions:
@@ -302,11 +346,9 @@ def adjudicate(work_dir, reference_model, output_dir, *, resource_root="."):
                 reactions[f"{row['support']}:{label}"] += 1
                 migration[row["migration"]] += 1
                 _write_json(stream, row)
-        result = dict(name=name, reference=ref, template_id=model.id,
-                      pair_sources=dict(support), merged_pairs=len(accepted),
-                      reference_genes=len(mapping), target_genes=len({t for _, t in accepted}),
+        result.update(name=name, reference=ref, template_id=model.id,
                       matrix_pair_set_equal=True, reactions=dict(reactions), migration=dict(migration),
-                      parameters=info["parameters"], inputs={str(k): v for k, v in hashes.items()},
+                      parameters=info["parameters"], inputs=hashes,
                       outputs={path.name: file_sha256(path) for path in stage.iterdir()})
         (stage / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
         stage.rename(output)
