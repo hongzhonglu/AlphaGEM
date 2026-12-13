@@ -47,6 +47,12 @@ conda run -n AlphaGEM python -m src.agd_insertion \
   duplicates and collapsed transport positions cannot be added.
 - Python: open `src.agd_reaction_database.AGDReactionDatabase(path)` as a
   context manager for lookups and read-only `prepare_for_model` inspection.
+  Preparation and writing share the checks for internal reactions, unresolved
+  duplicates and a connection to an existing metabolite. Equal formulae and
+  charges at matching sites can block insertion as an unresolved overlap,
+  even if no participant IDs match. They never establish equivalence.
+  A shared Rhea accession alone does not permit reuse. An `add` preflight
+  still requires separate catalytic evidence, target genes and bounds.
   `src.agd_insertion.apply_batch(model, db, decisions, reference_model=namespace,
   target_genes=ids, reference_template=template)` returns a copy and an audit
   list. No change to the input model is permitted. If any row has status

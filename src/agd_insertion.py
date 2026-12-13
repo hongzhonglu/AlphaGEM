@@ -5,7 +5,6 @@ the target-specific compartment assignment and complete catalytic evidence.
 """
 
 import argparse
-from collections import Counter
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -18,7 +17,6 @@ from cobra.core.gene import GPR
 from cobra.io import load_json_model, model_to_dict, read_sbml_model, save_json_model
 
 from .agd_reaction_database import AGDReactionDatabase
-from .reaction_identity import composition_key
 from .solver_config import add_solver_arguments, select_solver
 
 
@@ -53,23 +51,6 @@ def _parse_gpr(text, target_genes):
     if not rule.genes or not rule.genes <= target_genes:
         raise ValueError("non_target_or_missing_gene")
     return rule
-
-
-def _possible_overlap(reaction, model):
-    """Formula/site agreement may block a duplicate; it never proves identity."""
-    sites = sorted(m.compartment for m in reaction.metabolites)
-    key = Counter((m.compartment, composition_key(m)) for m in reaction.metabolites)
-    incoming_ids = {m.id for m in reaction.metabolites}
-    for existing in model.reactions:
-        if len(existing.metabolites) != len(sites):
-            continue
-        if sorted(m.compartment for m in existing.metabolites) != sites:
-            continue
-        prior = [(m.compartment, composition_key(m)) for m in existing.metabolites]
-        known = Counter((site, c) for site, c in prior if c is not None)
-        if known == key or (known <= key and incoming_ids.intersection(m.id for m in existing.metabolites)):
-            return existing.id
-    return None
 
 
 def _apply_one(model, database, item, reference_model, target_genes, reference_template):
@@ -107,13 +88,6 @@ def _apply_one(model, database, item, reference_model, target_genes, reference_t
     if item.get("bounds") is None:
         raise ValueError("missing_model_bounds")
     rule = _parse_gpr(item.get("gpr"), target_genes)
-    if not reaction.reactants or not reaction.products or reaction.boundary:
-        raise ValueError("not_an_internal_reaction")
-    if not any(m.id in model.metabolites for m in reaction.metabolites):
-        raise ValueError("no_existing_model_connection")
-    other = _possible_overlap(reaction, model)
-    if other is not None:
-        raise ValueError(f"unresolved_equation_overlap:{other}")
     reaction.gpr = rule
     model.add_reactions([reaction])
     return dict(status="add", model_id=reaction.id, reason="complete_resolved_assignment")

@@ -1,5 +1,6 @@
 """Read the AGD master and prepare COBRA reactions for explicit model sites."""
 
+from collections import Counter
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
@@ -73,6 +74,23 @@ def cobra_annotations(kind, metadata, original=None):
         "alphagem.source_databases": metadata["source_databases"],
         "alphagem.merged_source_databases": metadata["merged_source_databases"],
     }
+
+
+def _possible_overlap(reaction, model):
+    """Formula/site agreement may block a duplicate; it never proves identity."""
+    sites = sorted(m.compartment for m in reaction.metabolites)
+    key = Counter((m.compartment, composition_key(m)) for m in reaction.metabolites)
+    incoming_ids = {m.id for m in reaction.metabolites}
+    for existing in model.reactions:
+        if len(existing.metabolites) != len(sites):
+            continue
+        if sorted(m.compartment for m in existing.metabolites) != sites:
+            continue
+        prior = [(m.compartment, composition_key(m)) for m in existing.metabolites]
+        known = Counter((site, c) for site, c in prior if c is not None)
+        if known == key or (known <= key and incoming_ids.intersection(m.id for m in existing.metabolites)):
+            return existing.id
+    return None
 
 
 class _MappedIdentityIndex(ReactionIdentityIndex):
@@ -400,4 +418,14 @@ class AGDReactionDatabase:
             return PreparedReaction("conflict", reason=match.reason, existing_ids=match.existing_ids)
         if prepared.check_mass_balance():
             return PreparedReaction("conflict", reason="element_or_charge_imbalance")
+        if not prepared.reactants or not prepared.products or prepared.boundary:
+            return PreparedReaction("conflict", reason="not_an_internal_reaction")
+        # An exact match was already checked above. Different node IDs can
+        # hide an existing equation, even when no new participant is linked.
+        other = _possible_overlap(prepared, model)
+        if other is not None:
+            return PreparedReaction("conflict", reason=f"unresolved_equation_overlap:{other}",
+                                    existing_ids=(other,))
+        if not any(m.id in nodes for m in prepared.metabolites):
+            return PreparedReaction("conflict", reason="no_existing_model_connection")
         return PreparedReaction("add", prepared)

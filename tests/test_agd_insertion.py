@@ -111,6 +111,26 @@ def test_unresolved_duplicate_is_not_added(model, db):
     assert len(result.reactions) == len(model.reactions)
 
 
+def test_preflight_and_writer_agree_for_disconnected_aliases(model, db):
+    # Matching formulae at this site, but no verified links to the AGD nodes.
+    model.metabolites[0].id = "old_a"
+    original = model_to_dict(model)
+    lonely = db.prepare_for_model(RID, model, {0: "c"})
+    assert lonely.status == "conflict" and lonely.reason == "no_existing_model_connection"
+    assert model_to_dict(model) == original
+    old = cobra.Reaction("rhea_12345_c")
+    old.add_metabolites({model.metabolites[0]: -1,
+                         cobra.Metabolite("old_b", formula="C2H6O", charge=0, compartment="c"): 1})
+    model.add_reactions([old])
+    original = model_to_dict(model)
+    preflight = db.prepare_for_model(RID, model, {0: "c"})
+    checked, report = apply_batch(model, db, [DECISION], target_genes=GENES)
+    assert preflight.status == report[0]["status"] == "conflict"
+    assert preflight.reason == report[0]["reason"] == "unresolved_equation_overlap:rhea_12345_c"
+    assert preflight.existing_ids == (old.id,)
+    assert model_to_dict(model) == model_to_dict(checked) == original
+
+
 def test_scaled_and_reverse_bounds_remain_protected(model, db):
     existing, _ = apply_batch(model, db, [DECISION], target_genes=GENES)
     col = existing.reactions.get_by_id("AGDr_001_c")
