@@ -60,9 +60,8 @@ def modelbuild(refmodel,name,mincomp=0.8):
             homodict[groups[0]]=list(groups[1]['tarmodelgene'])#can change it to choose the best one to confirm the length of gpr
         except KeyError:
             homodict[groups[0]] = list(groups[1]['tarmodelgene'])
-    #add othergenes
-    for i in tqdm(range(len(tarmod.reactions))):
-        tarmodel.add_reactions([tarmod.reactions[i]])
+    # Keep draft order and let COBRA install shared metabolite rows in one pass.
+    tarmodel.add_reactions(list(tarmod.reactions))
     del tarmod
     complexdict=get_complex(leftreactions,homodict)
     complextruedict={}
@@ -73,7 +72,7 @@ def modelbuild(refmodel,name,mincomp=0.8):
                 complextruedict[key].append('('+' and '.join([x for x in gprs.split(' and ') if x != 'None'])+')')
         if complextruedict[key]==[]:
             complextruedict.pop(key)
-    del gpr,key,complexdict
+    del complexdict
     toaddreactions=[]
     gc.collect()
     for key in tqdm(complextruedict.keys(),'changing gpr'):

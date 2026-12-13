@@ -83,8 +83,8 @@ def test_bbh_uses_same_no_locus_policy(work, monkeypatch):
 def test_draft_export_removes_orphan_reference_genes(work, monkeypatch):
     import cobra
 
+    monkeypatch.setattr(cobra.Configuration(), "solver", "glpk")
     model = cobra.Model('reference')
-    model.solver = 'glpk'
     reaction = cobra.Reaction('R')
     reaction.gene_reaction_rule = 'Y1'
     model.add_reactions([reaction])

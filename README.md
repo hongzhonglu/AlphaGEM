@@ -158,8 +158,18 @@ Test:
    for automatic detection. These commands rerun homolog search, draft transfer,
    annotation, reaction addition and gapfilling. Target ESM embeddings are reused
    only when their manifest matches the current FASTA, checkpoint and embedding
-   file hashes. Missing, legacy or mismatched caches are regenerated. The workflow uses the original Rhea-based annotation rules and the existing reaction pool.
+   file hashes. Missing, legacy or mismatched caches are regenerated. The default
+   `legacy` backend uses the original Rhea annotation rules and reaction pool.
+   A verified empty nonhomolog worklist skips inference and still runs the
+   annotation stage with empty evidence. This is different from missing inputs.
    Structure mode requires the downloaded Candida/reference PDBs.
+
+   The optional `database` experiment requires a separate audited resource
+   directory (`ALPHAGEM_RESOURCE_DIR`), a compatible SQLite database, and
+   specificity scores bound to the request generated for the current input.
+   These experimental assets are not in the default runtime bundle. Without
+   scores, the experiment writes the request and stops before reaction insertion.
+   It never switches to legacy results.
 
    Backend regression tests (unavailable licensed backends are reported as skips):
 
@@ -170,6 +180,10 @@ Usage:
 
  ## Parameters: #
   - **--solver**: `auto` (default), `gurobi`, or `copt`.
+  - **--annotation-backend**: `legacy` (default) or `database` (experimental).
+  - **--ensemble-threshold**: Minimum combined evidence score (default `0.4`, range 0–0.8).
+  - **--annotation-db**, **--specificity-scores**: Experimental SQLite database and matching score JSON.
+  - **--specificity-threshold**, **--specificity-margin**: Experimental pair score and ranking margin (defaults `0.8` and `0.1`, not calibrated probabilities).
   - **--mode**: Workflow mode. Default: `structure_alignment`. Choices: `structure_alignment`, `plmsearch`
   - **--plm-threshold**, **--plm-score**: PLMSearch homolog score, fraction from 0 to 1. Default: `0.8`.
   - **--plm-coverage**: Minimum pairwise BLAST alignment coverage of both proteins in a PLM candidate. Default: `0.5`.

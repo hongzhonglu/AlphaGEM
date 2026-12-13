@@ -5,6 +5,9 @@ import numpy as np
 from Bio import SeqIO
 def eggnog(name,refname,i=1):
     path=os.getcwd()
+    cpu = int(os.environ.get("ALPHAGEM_EGGNOG_THREADS", "0"))
+    if cpu < 0:
+        raise ValueError("ALPHAGEM_EGGNOG_THREADS must be nonnegative")
     tary = pd.read_excel(f'working/{name}/{name}.xlsx')
     homo = pd.read_excel(f'working/{name}/matrix_homolog{name}.xlsx')
     homo2 = []
@@ -25,16 +28,16 @@ def eggnog(name,refname,i=1):
         os.system('tools/eggnog_mapper/create_dbs.py -m diamond --dbname yeast --taxa Saccharomycetes')
     if refname=='yeast':
         os.system(
-        f'python {path}/tools/eggnog_mapper/emapper.py -m diamond -i {path}/working/{name}/{name}.fasta -o {path}/working/{name}/test{name} --tax_scope Fungi --cpu 0 --dmnd_db {path}/tools/eggnog_mapper/data/fungi.dmnd --temp_dir {path}/temp/{name} --override')
+            f'python {path}/tools/eggnog_mapper/emapper.py -m diamond -i {path}/working/{name}/{name}.fasta -o {path}/working/{name}/test{name} --tax_scope Fungi --cpu {cpu} --dmnd_db {path}/tools/eggnog_mapper/data/fungi.dmnd --temp_dir {path}/temp/{name} --override')
     if refname=='ecoli':
-        os.system(f'python {path}/tools/eggnog_mapper/emapper.py -m diamond -i {path}/working/{name}/{name}.fasta -o {path}/working/{name}/test{name} --tax_scope Bacteria --cpu 0 --dmnd_db {path}/tools/eggnog_mapper/data/bacteria.dmnd --temp_dir {path}/temp/{name} --override')
+        os.system(f'python {path}/tools/eggnog_mapper/emapper.py -m diamond -i {path}/working/{name}/{name}.fasta -o {path}/working/{name}/test{name} --tax_scope Bacteria --cpu {cpu} --dmnd_db {path}/tools/eggnog_mapper/data/bacteria.dmnd --temp_dir {path}/temp/{name} --override')
     if refname=='strco':
-        os.system(f'python {path}/tools/eggnog_mapper/emapper.py -m diamond -i {path}/working/{name}/{name}.fasta -o {path}/working/{name}/test{name} --tax_scope Actinobacteria --cpu 0 --dmnd_db {path}/tools/eggnog_mapper/data/bacteria.dmnd --temp_dir {path}/temp/{name} --override')
+        os.system(f'python {path}/tools/eggnog_mapper/emapper.py -m diamond -i {path}/working/{name}/{name}.fasta -o {path}/working/{name}/test{name} --tax_scope Actinobacteria --cpu {cpu} --dmnd_db {path}/tools/eggnog_mapper/data/bacteria.dmnd --temp_dir {path}/temp/{name} --override')
     if refname=='human':
-        os.system(f'python {path}/tools/eggnog_mapper/emapper.py -m diamond -i {path}/working/{name}/{name}.fasta -o {path}/working/{name}/test{name} --tax_scope Mammalia --cpu 0 --dmnd_db {path}/tools/eggnog_mapper/data/mammalia.dmnd --temp_dir {path}/temp/{name} --override')
+        os.system(f'python {path}/tools/eggnog_mapper/emapper.py -m diamond -i {path}/working/{name}/{name}.fasta -o {path}/working/{name}/test{name} --tax_scope Mammalia --cpu {cpu} --dmnd_db {path}/tools/eggnog_mapper/data/mammalia.dmnd --temp_dir {path}/temp/{name} --override')
     if refname == 'synechocystis':
         os.system(
-            f'python {path}/tools/eggnog_mapper/emapper.py -m diamond -i {path}/working/{name}/{name}.fasta -o {path}/working/{name}/test{name} --tax_scope Bacteria --cpu 0 --dmnd_db {path}/tools/eggnog_mapper/data/bacteria.dmnd --temp_dir {path}/temp/{name} --override')
+            f'python {path}/tools/eggnog_mapper/emapper.py -m diamond -i {path}/working/{name}/{name}.fasta -o {path}/working/{name}/test{name} --tax_scope Bacteria --cpu {cpu} --dmnd_db {path}/tools/eggnog_mapper/data/bacteria.dmnd --temp_dir {path}/temp/{name} --override')
     with open(f'{path}/working/{name}/test{name}.emapper.annotations') as f:
         content = f.read()
         contents = content.split('\n')
