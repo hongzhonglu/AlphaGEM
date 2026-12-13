@@ -181,6 +181,8 @@ Usage:
  ## Parameters: #
   - **--solver**: `auto` (default), `gurobi`, or `copt`.
   - **--annotation-backend**: `legacy` (default) or `database` (experimental).
+    AGD is a separate [incremental writer](docs/agd-insertion.md) for resolved
+    assignments; the existing `database` backend does not select AGD.
   - **--ensemble-threshold**: Minimum combined evidence score (default `0.4`, range 0–0.8).
   - **--annotation-db**, **--specificity-scores**: Experimental SQLite database and matching score JSON.
   - **--specificity-threshold**, **--specificity-margin**: Experimental pair score and ranking margin (defaults `0.8` and `0.1`, not calibrated probabilities).
