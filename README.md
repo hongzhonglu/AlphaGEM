@@ -171,6 +171,41 @@ Test:
    scores, the experiment writes the request and stops before reaction insertion.
    It never switches to legacy results.
 
+   **Incremental direct-function decisions (B2b).** With one completed run's
+   normalized FASTA, homoleft FASTA and saved tool outputs, recompute the
+   functional assignments only. This never launches inference, modifies the
+   previous run or writes a GPR. The destination must not exist. Use the same
+   trusted resource bundle as the run (Rhea RDF, Rhea–UniProt, Rhea–KEGG and
+   general2specific). The optional comparison reads the previous GPR table
+   strictly as a list of historical gene–Rhea pairs.
+
+      conda run -n AlphaGEM python -m src.direct_function --name candida --work-dir working/candida --resource-root . --output-dir working/candida-direct --compare-legacy
+
+   `decisions.jsonl` records accept/reject decisions for specific Rhea master
+   IDs. A downstream caller must select **only** `decision == "accept"`; this
+   supports a function, not a compartment, independent catalyst or subunit.
+   `protein_status.jsonl` accounts for every FASTA ID, including unresolved
+   source assertions rejected for lack of specificity. `summary.json` contains
+   per-tool counts, input fingerprints and optional deltas. Missing required
+   files, foreign target IDs and incomplete dense outputs are errors; no result
+   directory is published. Use `--disable TOOL` explicitly for a tool not run.
+   A verified empty nonhomolog worklist marks all tools as not run.
+   CLEAN and DeepEC query only the homoleft subset (`not_submitted` outside
+   it). PLM and eggNOG query the full FASTA, but eggNOG exports only homoleft
+   rows. Its `outside_export_subset` status says nothing about raw hits.
+   Within the sparse eggNOG/PLM export scope, `no_hit` means no usable assertion
+   in the saved table, not experimental absence of function. eggNOG uses only
+   its KEGG route.
+
+   Only a singleton non-generic mapping can establish a specific reaction.
+   A broader EC, KEGG or external accession can contribute to **one** uniquely
+   supported member, never all its competing reactions. Full accession-to-master
+   sets replace the legacy last-row mapping. Generic parents cannot vote for
+   unanchored children. Approved masters require at least 0.4 total weight,
+   retaining CLEAN (>0.7) 0.2, eggNOG 0.3, DeepEC 0.2 and PLM 0.1, once per
+   tool. These are deterministic evidence weights, not calibrated probabilities.
+   The command measures assignment changes, not accuracy or phenotype gains.
+
    Backend regression tests (unavailable licensed backends are reported as skips):
 
       conda run -n AlphaGEM python -m pytest -q tests/test_solver_config.py tests/test_clean_compat.py tests/test_foldseek_compat.py tests/test_plmsearch_pipeline.py
