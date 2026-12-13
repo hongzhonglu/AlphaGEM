@@ -6,8 +6,8 @@ from pathlib import Path
 import pandas as pd
 
 
-def load_reference_loci(refname):
-    path = Path('data_available') / f'{refname}.xlsx'
+def load_reference_loci(refname, *, resource_root="."):
+    path = Path(resource_root) / 'data_available' / f'{refname}.xlsx'
     if not path.is_file():
         raise FileNotFoundError(f'Reference mapping table missing: {path}; install the matching reference resources')
     table = pd.read_excel(path)

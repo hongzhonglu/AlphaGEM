@@ -252,6 +252,53 @@ GPR transfer matches complete gene tokens, and exported drafts remove reference
 gene objects that no longer participate in any reaction.
 The compatibility entry point `src/main.py` shares these CLI defaults.
 
+**Homology decisions.** PLMSearch builds the matrix used by both draft
+builders from the current run's normalized protein FASTA, reference loci,
+thresholded PLM hits, paired BLAST table, and forward/reverse coverage tables.
+It writes `homology_pairs.jsonl` beside the matrix and records source counts
+and search-table fingerprints in `plmsearch_parameters.json`. Legacy
+intermediate spreadsheets remain available for inspection. No archived
+matrix, model, or template GPR enters these pair decisions.
+
+To generate only the matrix and `pairs.jsonl` from existing search tables,
+call `src.homology_evidence.produce_matrix(work_dir, ref, settings,
+output_dir, resource_root=...)` with the original `PlmsearchSettings`, a
+new output directory and the matching reference resources. Missing search
+tables or malformed hits abort production. An empty screen with well-formed
+tables is valid. For archived searches, verify the file hashes first;
+this function intentionally does not read a historical run manifest.
+
+**Optional transfer audit.** To replay only the pair filters and check
+the transferred reaction roles after a PLMSearch run, use its original working
+directory, matching reference SBML, and a **new** output directory:
+
+    conda run -n AlphaGEM python -m src.homology_evidence working/pichi models/yeast-GEM.xml outputs/pichi-b1 --resource-root . --solver copt
+
+The Python entry point is `src.homology_evidence.adjudicate(work_dir,
+reference_model, output_dir, resource_root=...)`. The resource root contains
+`data_available/<reference>.xlsx`. The replay requires the run manifest,
+normalized FASTA, thresholded PLM output, paired BLAST results, both BLAST
+coverage tables, homolog matrix, and `model2<name>.yml`. It checks the matrix,
+FASTA and reference mapping against their original hashes, verifies the
+search tables where their hashes were recorded, and records the other file
+hashes at replay time. Keep the original source files together:
+the historical manifest does not authenticate every intermediate.
+
+- `pairs.jsonl` records each observed reference locus–target pair and each
+  source's decision, including rejected hits. Accessions without a locus
+  remain separate. A missing PLM row says nothing about similarity below
+  the saved cutoff. Best hits retain the original first-maximum tie rule.
+- `matrix_homolog<name>.xlsx` contains the deduplicated accepted union in
+  the existing model builder's format. The archived matrix is a check,
+  not an input to scoring. A different accepted set aborts the audit only.
+- `reactions.jsonl` contains template terms, bounds, GPR, mapped roles,
+  draft rule and presence, and a transfer diagnosis. A witness demonstrates
+  that distinct target IDs can cover at least one complete Boolean branch.
+  It is not a final GPR or independent proof of function. A shared protein
+  cannot fill multiple roles here; a fusion needs separate evidence.
+- `summary.json` records source counts, migration status and input/output
+  fingerprints. This operation never rebuilds, gapfills or changes the model.
+
 `--grothmedium min` runs only the minimal-medium gapfilling pass. The optional
 full-medium pass runs only with `--grothmedium full`. Gapfilling uses solver
 tolerances of `1e-6`; both backends apply the configurable time and relative
