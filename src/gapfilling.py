@@ -12,6 +12,7 @@ import pickle
 from math import isfinite
 from src.solver_config import ensure_solver
 from src.gpr_transfer import replace_gene_token
+from src.gapfill_gpr import Template, export_verified, fasta_ids, reconcile_gapfill
 
 
 
@@ -230,7 +231,8 @@ def fill_with_validated_incumbent(gapfiller):
 
 
 def gapfill(name, refname, refmodelname, grothmedium='min', esstinal=None,
-            use_full=False, time_limit=3600, soft_mem_limit=8, mip_gap=0.01):
+            use_full=False, time_limit=3600, soft_mem_limit=8, mip_gap=0.01,
+            verify_gapfill_gpr=False):
     ensure_solver()
     if esstinal is None:
         esstinal=[]
@@ -238,16 +240,28 @@ def gapfill(name, refname, refmodelname, grothmedium='min', esstinal=None,
     # reactionpool=cobra.io.load_json_model('./models/reaction_pool_final.json')
     findrefnames.predata(refname)
     model = cobra.io.load_yaml_model(f'working/{name}/{name}-GEM_withgaps.yml')
+    if verify_gapfill_gpr:
+        work = Path("working") / name
+        targets = fasta_ids(work / f"{name}.fasta")
+        draft_ids = {r.id for r in model.reactions}
+        unexpected = {gene.id for gene in model.genes} - targets
+        if unexpected:
+            raise ValueError(f"Pre-gapfill model contains non-target genes: {sorted(unexpected)}")
     if refname == 'human':
         model.objective=model.reactions.MAR00021
         model.reactions.MAR00021.bounds=[0,1000]
     try:
-        if has_growth(model, model.optimize(), threshold=0.001):
+        already_grows = has_growth(model, model.optimize(), threshold=0.001)
+    except cobra.exceptions.OptimizationError:
+        already_grows = False
+    if already_grows:
+        if verify_gapfill_gpr:
+            audit = reconcile_gapfill(model, draft_ids, {}, targets)
+            export_verified(model, work, audit, require_growth)
+        else:
             cobra.io.write_sbml_model(model, f'./working/{name}/{name}-GEM.xml')
             cobra.io.save_json_model(model, f'./working/{name}/{name}-GEM.json')
-            return 0
-    except cobra.exceptions.OptimizationError:
-        pass
+        return 0
     # gap = gapfilling.GapFiller(model, universal=refmodel, integer_threshold=1e-12, demand_reactions=False,lower_bound=0.05)
     # for j in gap.indicators:
     #     i=gap.model.variables.get(key=j.rxn_id)
@@ -260,7 +274,12 @@ def gapfill(name, refname, refmodelname, grothmedium='min', esstinal=None,
     # fba=cobra.flux_analysis.pfba(refmodel)
     # model2 = cobra.io.load_yaml_model(f'working/{name}/{name}-GEM_withgaps.yml')
     model2=model.copy()
-    fastafile=open(f'./working/{name}/{refname}_gap.fasta','w')#要保存的gapgene的fasta文件
+    # COBRA can attach the same reaction objects to the recipient. Freeze the
+    # original rules now, before alignment replaces any reference identifiers.
+    if verify_gapfill_gpr:
+        templates = {r.id: Template.from_reaction(r) for r in refmodel.reactions
+                     if r.id not in draft_ids}
+    fastafile = Path("working") / name / f"{refname}_gap.fasta"
     targenes=[]
     allgenes=[x for x in SeqIO.parse(open(f'data_available/{refname}.fasta'),'fasta')]#打开fasta文件
     allgenesid=[x.id.split('|')[1] for x in allgenes ]
@@ -337,11 +356,18 @@ def gapfill(name, refname, refmodelname, grothmedium='min', esstinal=None,
         model2.add_reactions(gapnow)
         print(f'Adding {len(gapnow)} genes in gapfilling')
     nonfindgenes=[]
-    if len(targenes)!=0:
-       SeqIO.write(targenes,fastafile,'fasta')
-       fastafile.close()
-       run_gapgene_alignment(name, refname)
-       model2,nonfindgenes=read_gapgenes(model=model2,genes=[x.id for x in targenes],solution=[reac.id for reac in reacgaps],refname=refname,name=name)
+    if verify_gapfill_gpr:
+        for r in model2.reactions:
+            if r.id not in draft_ids and r.gpr.genes & targets:
+                raise ValueError(f"{r.id}: ambiguous target/template gene ID collision")
+    if targenes:
+        SeqIO.write(targenes, fastafile, 'fasta')
+        run_gapgene_alignment(name, refname)
+        model2, nonfindgenes = read_gapgenes(
+            model=model2, genes=[x.id for x in targenes],
+            solution=[r.id for r in reacgaps if not verify_gapfill_gpr or r.id not in draft_ids],
+            refname=refname, name=name,
+        )
     model2.optimize()
     # print([reac.id for reac in reacgaps])
        # for met in model.metabolites:
@@ -361,6 +387,8 @@ def gapfill(name, refname, refmodelname, grothmedium='min', esstinal=None,
     filter1=min(require_growth(model2, 'Gapfilled model before gene filtering'),0.1)
     num_nonreactions=[]
     for gene in nonfindgenes:
+        if verify_gapfill_gpr and gene in targets:
+            raise ValueError(f"Ambiguous gapfill template/target ID: {gene}")
         try:
             geneid=model2.genes.get_by_id(gene)
         except:
@@ -385,6 +413,8 @@ def gapfill(name, refname, refmodelname, grothmedium='min', esstinal=None,
         except:
             print('Can not find essential reaction {r}',r)
             continue
+    if verify_gapfill_gpr:
+        audit = reconcile_gapfill(model2, draft_ids, templates, targets)
     require_growth(model2, 'Final gapfilled model')
     # if refname=='ecoli':
     #     cobra.io.save_json_model(model2,f'./working/{name}/{name}-GEM.json')
@@ -404,6 +434,13 @@ def gapfill(name, refname, refmodelname, grothmedium='min', esstinal=None,
         # 删除这些键
         for k in keys_to_remove:
                 del i.annotation[k]
+    if verify_gapfill_gpr:
+        model2.id = name
+        model2.name = f"{name}-GEM"
+        for gene in model2.genes:
+            gene.annotation['uniprot'] = gene.id
+        export_verified(model2, work, audit, require_growth)
+        return
     cobra.io.save_json_model(model2, f'./working/{name}/{name}-GEM.json')
     cobra.io.write_sbml_model(model2, f'./working/{name}/{name}-GEM.xml')
     model2 = cobra.io.read_sbml_model(f'./working/{name}/{name}-GEM.xml')

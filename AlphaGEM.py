@@ -77,6 +77,8 @@ def main():
                         help='memory limit in GB: Gurobi SoftMemLimit / COPT MemLimit; default: 8')
     parser.add_argument('--gapfill-mip-gap', type=nonnegative_number, default=0.01,
                         help='accepted relative MIP gap for gapfilling; default: 0.01')
+    parser.add_argument('--verify-gapfill-gpr', action='store_true',
+                        help='remove non-target template genes from gapfill rules and audit export')
     add_pipeline_arguments(parser)
     add_solver_arguments(parser)
     add_plmsearch_arguments(parser)
@@ -184,6 +186,7 @@ def main():
         time_limit=gapfill_time_limit,
         soft_mem_limit=gapfill_soft_mem_limit,
         mip_gap=gapfill_mip_gap,
+        verify_gapfill_gpr=args.verify_gapfill_gpr,
     )
 
 
