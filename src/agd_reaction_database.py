@@ -1,0 +1,403 @@
+"""Read the AGD master and prepare COBRA reactions for explicit model sites."""
+
+from dataclasses import dataclass
+from fractions import Fraction
+from functools import lru_cache
+import json
+import math
+from pathlib import Path
+import re
+import sqlite3
+
+from cobra import Metabolite, Reaction
+from rdkit import Chem, rdBase
+
+from .reaction_identity import ReactionIdentityIndex, composition_key, structure_conflict
+
+
+@lru_cache(maxsize=16_384)
+def _graph(smiles):
+    with rdBase.BlockLogs():
+        mol = Chem.MolFromSmiles(smiles)
+        return Chem.MolToSmiles(mol, isomericSmiles=True) if mol is not None else None
+
+
+def _contradictory_structures(left, right):
+    if structure_conflict(left, right):
+        return True
+
+    def graphs(node):
+        values = (node.annotation or {}).get("smiles") or ()
+        values = (values,) if isinstance(values, str) else values
+        return {graph for value in values if isinstance(value, str) and (graph := _graph(value))}
+
+    a, b = graphs(left), graphs(right)
+    return bool(a and b and a.isdisjoint(b))
+
+
+def _accessions(annotation, key):
+    values = annotation.get(key) or ()
+    values = (values,) if isinstance(values, str) else values
+    return {str(value).casefold().removeprefix("chebi:" if key == "chebi" else "bigg.metabolite:")
+            for value in values}
+
+
+def _metabolite_prototype(source, site):
+    mid = source["id"]
+    node = Metabolite(model_id(mid, (site,)), formula=source["formula"], name=source["name"],
+                      charge=source["charge"], compartment=site)
+    provenance = source["annotations"]
+    native = provenance["source_members"][provenance["representative_legacy_id"]]["cross_references"]
+    node.annotation = cobra_annotations("metabolite", provenance, native)
+    return node
+
+
+def model_id(base_id, sites):
+    """Attach the model's site labels to a master ID or a reserved model alias."""
+    if not re.fullmatch(r"AGD[mr]_\d+", base_id):
+        raise ValueError(f"Invalid AGD base ID: {base_id}")
+    sites = sorted(set(sites))
+    if not sites or any(not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*", site) for site in sites):
+        raise ValueError(f"Invalid model site labels: {sites}")
+    return base_id + "_" + "_".join(sites)
+
+
+def cobra_annotations(kind, metadata, original=None):
+    """Retain standard COBRA cross references plus flat, interoperable provenance."""
+    original = metadata["cross_references"] if original is None else original
+    return {
+        **original,
+        f"alphagem.{'compound' if kind == 'metabolite' else 'reaction'}": metadata["canonical_id"],
+        "alphagem.legacy_id": metadata["original_ids"],
+        "alphagem.original_names": metadata["original_names"],
+        "alphagem.source_databases": metadata["source_databases"],
+        "alphagem.merged_source_databases": metadata["merged_source_databases"],
+    }
+
+
+class _MappedIdentityIndex(ReactionIdentityIndex):
+    """Participant mapping has already resolved evidence. Compare actual model nodes."""
+
+    def metabolite_key(self, metabolite):
+        return "id", metabolite.id, metabolite.compartment or ""
+
+
+@dataclass(frozen=True)
+class PreparedReaction:
+    status: str
+    reaction: object = None
+    reason: str = ""
+    existing_ids: tuple = ()
+
+
+class AGDReactionDatabase:
+    """Use as a context manager. Preparing a candidate never mutates the input model."""
+
+    def __init__(self, path):
+        self.db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+        self.db.row_factory = sqlite3.Row
+        if self.db.execute("PRAGMA user_version").fetchone()[0] != 2:
+            self.db.close()
+            raise ValueError("Expected an AGD v2 master database")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.db.close()
+
+    def _get(self, table, identifier):
+        row = self.db.execute(f"SELECT * FROM {table} WHERE id=?", (identifier,)).fetchone()
+        if row is None:
+            raise KeyError(identifier)
+        result = dict(row)
+        result["annotations"] = json.loads(result["annotations"])
+        return result
+
+    def get_metabolite(self, metabolite_id):
+        return self._get("metabolite", metabolite_id)
+
+    def get_reaction(self, reaction_id):
+        try:
+            record = self._get("reaction", reaction_id)
+        except KeyError:
+            if not self._has_table("organic_catalogue_reaction"):
+                raise
+            record = self._get("organic_catalogue_reaction", reaction_id)
+            record.update(partition="organic", role_count=1)
+            record["terms"] = [
+                {"slot": j, "metabolite_id": mid, "role": 0, "coefficient": Fraction(q)}
+                for j, (mid, q) in enumerate(self.db.execute(
+                    """SELECT metabolite_id,coefficient FROM organic_catalogue_term
+                       WHERE reaction_id=? ORDER BY metabolite_id""", (reaction_id,)
+                ))
+            ]
+            return record
+        record["terms"] = [
+            dict(row, coefficient=Fraction(row["coefficient"]))
+            for row in self.db.execute(
+                "SELECT slot,metabolite_id,role,coefficient FROM reaction_term WHERE reaction_id=? ORDER BY slot",
+                (reaction_id,),
+            )
+        ]
+        return record
+
+    def _has_table(self, name):
+        return self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        ).fetchone() is not None
+
+    def resolve_legacy(self, kind, identifier):
+        """Resolve a previous canonical ID or original catalogue alias by exact spelling."""
+        if kind not in ("reaction", "metabolite"):
+            raise ValueError(f"Unknown AGD entity type: {kind}")
+        row = self.db.execute(f"SELECT {kind}_id FROM id_transition WHERE previous_id=?", (identifier,)).fetchone()
+        if row is None or row[0] is None:
+            row = self.db.execute(f"SELECT {kind}_id FROM {kind}_alias WHERE legacy_id=?", (identifier,)).fetchone()
+        if row is None and kind == "reaction" and self._has_table("organic_group_agd"):
+            row = self.db.execute(
+                "SELECT coalesce(organic_id,metabolic_id) FROM organic_group_agd WHERE source_group=?", (identifier,)
+            ).fetchone()
+        return row[0] if row else None
+
+    def source_reactions(self, source, accession):
+        """Retain evidence grades. A source link can point to several candidates."""
+        return [
+            dict(row) for row in self.db.execute(
+                """SELECT reaction_id,legacy_id,relation FROM source_reaction
+                   WHERE source=? AND source_id=? ORDER BY reaction_id,legacy_id,relation""",
+                (source.casefold(), accession),
+            )
+        ]
+
+    def find_by_ec(self, ec, *, include_annotation_only=True):
+        """Return reactions tagged with a complete EC, including alternative assignments."""
+        if not re.fullmatch(r"[1-7]\.\d+\.\d+\.\d+", ec):
+            raise ValueError(f"Expected a complete EC number: {ec}")
+        has_index = self._has_table("reaction_ec_evidence")
+        lookup = (
+            "r.id IN (SELECT reaction_id FROM reaction_accession WHERE namespace='ec' AND accession=?)"
+            if has_index else """EXISTS (
+                SELECT 1 FROM json_each(r.annotations, '$.cross_references."ec-code"') WHERE value=?)"""
+        )
+        rows = self.db.execute(
+            f"""SELECT r.id AS reaction_id,r.name,r.partition,
+                       coalesce(json_extract(r.annotations,'$.annotation_only'),0) AS annotation_only
+                FROM reaction r WHERE {lookup}
+                  AND (? OR NOT coalesce(json_extract(r.annotations,'$.annotation_only'),0))
+                ORDER BY r.id""", (ec, include_annotation_only)
+        )
+        return [dict(row, annotation_only=bool(row["annotation_only"])) for row in rows]
+
+    def organic_source(self, source_id):
+        """Return the frozen source record and any organic, metabolic or citation IDs."""
+        if not self._has_table("organic_catalogue_source"):
+            raise KeyError(source_id)
+        row = self.db.execute("SELECT * FROM organic_catalogue_source WHERE source_id=?", (source_id,)).fetchone()
+        if row is None:
+            raise KeyError(source_id)
+        result = dict(row)
+        result["provenance"] = json.loads(result["provenance"])
+        return result
+
+    def _reference_matches(self, namespace, canonical_ids, model_nodes):
+        if not namespace or not canonical_ids:
+            return {}
+        result = {}
+        for canonical in canonical_ids:
+            rows = self.db.execute(
+                """SELECT DISTINCT source_id FROM reference_metabolite
+                   WHERE model=? AND metabolite_id=? AND level='same_graph'""",
+                (namespace, canonical),
+            )
+            for row in rows:
+                source_id = row["source_id"]
+                if source_id not in model_nodes:
+                    continue
+                candidates = {
+                    r[0] for r in self.db.execute(
+                        """SELECT metabolite_id FROM reference_metabolite
+                           WHERE model=? AND source_id=? AND level='same_graph'""",
+                        (namespace, source_id),
+                    )
+                }
+                if candidates == {canonical}:
+                    result[source_id] = canonical
+        return result
+
+    def _linked_reactions(self, namespace, reaction_id, model):
+        if not namespace:
+            return []
+        rows = self.db.execute(
+            """SELECT DISTINCT source_id FROM reference_reaction
+               WHERE model=? AND reaction_id=? AND level IN (
+                  'previous_accepted_reference_link','signed_current_graph_and_site','signed_relative_transport')
+               ORDER BY source_id""",
+            (namespace, reaction_id),
+        )
+        return [model.reactions.get_by_id(row[0]) for row in rows if row[0] in model.reactions]
+
+    @staticmethod
+    def _scoped_participants(existing, prototypes, metadata, by_identity):
+        """Use curated whole-equation lineage only within the linked model reaction."""
+        if len(existing.metabolites) != len(prototypes):
+            return None
+        scoped = {}
+        for (mid, site), node in prototypes.items():
+            explicit = {m.id for m, _ in by_identity.get((mid, site), [])}
+            # Aliases can explain an old accession within this already linked
+            # whole equation. They do not create general model metabolite links.
+            crossrefs = metadata[mid]["annotations"]["cross_references"]
+            candidates = [
+                m for m in existing.metabolites
+                if m.compartment == site and composition_key(node) is not None
+                and composition_key(node) == composition_key(m) and not _contradictory_structures(node, m)
+                and (m.id in explicit or any(
+                    _accessions(crossrefs, key) & _accessions(m.annotation or {}, key)
+                    for key in ("chebi", "bigg.metabolite")
+                ))
+            ]
+            if len(candidates) != 1 or candidates[0].id in scoped:
+                return None
+            scoped[candidates[0].id] = mid
+        return scoped
+
+    def prepare_for_model(self, reaction_id, model, role_to_site, *, reference_model=None, gpr="",
+                          bounds=None, reference_template=None):
+        """Return add, reuse, or conflict after binding roles to known model sites.
+
+        A reference_model opts into graph-confirmed model aliases when the caller
+        knows the namespace. Matching checks identity, composition and signed
+        stoichiometry. Supplied bounds can narrow the catalogue interval, not
+        widen it. They never change a matched reaction's existing interval.
+        For a missing template reaction, optional reference_template permits
+        scoped participant matching after validating that entire equation.
+        """
+        record = self.get_reaction(reaction_id)
+        if record["annotations"].get("annotation_only"):
+            return PreparedReaction("conflict", reason="reaction_is_for_annotation_only")
+        roles = set(range(record["role_count"]))
+        if set(role_to_site) != roles or any(not isinstance(site, str) for site in role_to_site.values()):
+            return PreparedReaction("conflict", reason="model_sites_required_for_every_role")
+        sites = set(role_to_site.values())
+        if len(sites) != len(roles):
+            return PreparedReaction("conflict", reason="collapsed_transport_roles")
+        try:
+            rid = model_id(reaction_id, sites)
+        except ValueError:
+            return PreparedReaction("conflict", reason="invalid_model_site")
+        term_sites = [(t["metabolite_id"], role_to_site[t["role"]]) for t in record["terms"]]
+        if len(set(term_sites)) != len(term_sites):
+            return PreparedReaction("conflict", reason="separate_legacy_nodes_share_a_canonical_id_at_one_site")
+
+        metadata = {mid: self.get_metabolite(mid) for mid, _ in term_sites}
+        nodes = {m.id: m for m in model.metabolites}
+        references = self._reference_matches(reference_model, metadata.keys(), nodes)
+        legacy = {alias: mid for mid, m in metadata.items() for alias in m["annotations"]["original_ids"]}
+        relevant_ids = {model_id(mid, (site,)): mid for mid, site in term_sites}
+        prototypes = {(mid, site): _metabolite_prototype(metadata[mid], site) for mid, site in term_sites}
+        claims_by_node = {}
+        by_identity = {}
+        for m in nodes.values():
+            raw = (m.annotation or {}).get("alphagem.compound") or ()
+            annotated = {raw} if isinstance(raw, str) else set(raw)
+            claims = annotated | {mid for mid in (legacy.get(m.id), references.get(m.id), relevant_ids.get(m.id)) if mid}
+            claims_by_node[m.id] = claims
+            for mid in claims & metadata.keys():
+                by_identity.setdefault((mid, m.compartment), []).append((m, claims))
+
+        linked = self._linked_reactions(reference_model, reaction_id, model)
+        linked_ids = tuple(r.id for r in linked)
+        if len(linked) > 1:
+            return PreparedReaction("conflict", reason="multiple_curated_model_reactions", existing_ids=linked_ids)
+        donor = None
+        if reference_template is not None and not linked:
+            matches = self._linked_reactions(reference_model, reaction_id, reference_template)
+            if matches:
+                donor_check = self.prepare_for_model(
+                    reaction_id, reference_template, role_to_site,
+                    reference_model=reference_model, bounds=bounds,
+                )
+                if donor_check.status != "reuse":
+                    return PreparedReaction("conflict", reason="unverified_template_equation")
+                donor = donor_check.reaction
+        if linked or donor is not None:
+            source = linked[0] if linked else donor
+            scoped = self._scoped_participants(source, prototypes, metadata, by_identity)
+            if scoped is None:
+                return PreparedReaction("conflict", reason="curated_model_participants_conflict", existing_ids=linked_ids)
+            for model_mid, mid in scoped.items():
+                if model_mid not in nodes:
+                    return PreparedReaction("conflict", reason=f"missing_template_participant:{model_mid}")
+                node = nodes[model_mid]
+                if donor is not None:
+                    # A reference accession alone is not evidence in the target.
+                    original = reference_template.metabolites.get_by_id(model_mid)
+                    if (node.compartment != original.compartment
+                            or composition_key(node) != composition_key(original)
+                            or _contradictory_structures(node, original)
+                            or not any(
+                                _accessions(node.annotation, key) & _accessions(original.annotation, key)
+                                & _accessions(metadata[mid]["annotations"]["cross_references"], key)
+                                for key in ("chebi", "bigg.metabolite")
+                            )):
+                        return PreparedReaction("conflict", reason=f"template_participant_mismatch:{model_mid}")
+                items = by_identity.setdefault((mid, node.compartment), [])
+                if all(existing.id != model_mid for existing, _ in items):
+                    items.append((node, claims_by_node[model_mid] | {mid}))
+
+        prepared = Reaction(rid, name=record["name"], lower_bound=record["lower_bound"], upper_bound=record["upper_bound"])
+        if bounds is not None:
+            if (not isinstance(bounds, (tuple, list)) or len(bounds) != 2
+                    or any(type(v) not in (int, float) or not math.isfinite(v) for v in bounds)
+                    or not prepared.lower_bound <= bounds[0] <= 0 <= bounds[1] <= prepared.upper_bound
+                    or bounds[0] == bounds[1]):
+                return PreparedReaction("conflict", reason="incompatible_model_bounds")
+            prepared.bounds = tuple(bounds)
+        prepared.annotation = cobra_annotations("reaction", record["annotations"])
+        prepared.gene_reaction_rule = gpr
+        coefficients = {}
+        for term, (mid, site) in zip(record["terms"], term_sites):
+            m = prototypes[(mid, site)]
+            expected = m.id
+            entries = by_identity.get((mid, site), [])
+            if expected in nodes and all(option.id != expected for option, _ in entries):
+                return PreparedReaction("conflict", reason=f"occupied_metabolite_id:{expected}")
+            if len(entries) > 1:
+                return PreparedReaction("conflict", reason=f"multiple_model_nodes_for:{expected}",
+                                        existing_ids=tuple(sorted(option.id for option, _ in entries)))
+            if entries:
+                option, claims = entries[0]
+                if claims != {mid} or _contradictory_structures(m, option):
+                    return PreparedReaction("conflict", reason=f"metabolite_identity_conflict:{option.id}")
+                if composition_key(m) is None or composition_key(m) != composition_key(option):
+                    return PreparedReaction("conflict", reason=f"metabolite_composition_conflict:{option.id}")
+                m = option.copy()
+            if composition_key(m) is None:
+                return PreparedReaction("conflict", reason=f"missing_metabolite_composition:{m.id}")
+            coefficients[m] = float(term["coefficient"])
+
+        prepared.add_metabolites(coefficients)
+        match = _MappedIdentityIndex(model).match(prepared)
+        if rid in model.reactions and (match.reaction is None or match.reaction.id != rid):
+            return PreparedReaction("conflict", reason=f"occupied_reaction_id:{rid}",
+                                    existing_ids=match.existing_ids)
+        if linked and (match.reaction is None or match.reaction.id != linked[0].id):
+            return PreparedReaction("conflict", reason=match.reason or "curated_model_equation_conflict",
+                                    existing_ids=linked_ids)
+        if match.status == "matched":
+            if bounds is not None:
+                # Re-express requested flux limits in the matched reaction's
+                # units. A reversed or scaled column changes that conversion.
+                pivot, coefficient = next(iter(coefficients.items()))
+                scale = coefficient / match.reaction.get_coefficient(pivot.id)
+                low, high = sorted(bound * scale for bound in bounds)
+                if low < match.reaction.lower_bound or high > match.reaction.upper_bound:
+                    return PreparedReaction("conflict", reason="requested_bounds_widen_existing",
+                                            existing_ids=match.existing_ids)
+            return PreparedReaction("reuse", match.reaction, match.reason, match.existing_ids)
+        if match.status != "none":
+            return PreparedReaction("conflict", reason=match.reason, existing_ids=match.existing_ids)
+        if prepared.check_mass_balance():
+            return PreparedReaction("conflict", reason="element_or_charge_imbalance")
+        return PreparedReaction("add", prepared)
