@@ -7,10 +7,14 @@ warnings.filterwarnings("ignore")
 sys.path.append('./src')
 sys.path.append('./plmsearchtools/plmsearch/plmsearch_util')
 import argparse
-import warnings
+import json
+import re
+import subprocess
 import time
-import os
-import fasta_handle
+from pathlib import Path
+from tempfile import mkdtemp
+from src.auto_reference import REFERENCE_MODELS, installed_references, rank_references
+from src import fasta_handle
 import plmsearch_embedding
 import plmsearch
 import ss_predict_choose
@@ -51,11 +55,12 @@ path_reference_structure=''
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Process some integers.')
-    parser.add_argument('--mode',type=str,default='structure_alignment',choices=['structure_alignment','plmsearch'])
-    parser.add_argument('--refname', default='yeast',type=str, help='reference name',choices=['yeast','human','ecoli','strco','synechocystis'])
-    parser.add_argument('--name', type=str, help='target GEMs name')
-    parser.add_argument('--fasta',default='', type=str, help='your target species genome')
+    parser = argparse.ArgumentParser(description="Reconstruct a metabolic model from a protein FASTA")
+    parser.add_argument('--mode', choices=['structure_alignment', 'plmsearch'],
+                        help='Default: plmsearch unless a structure or mapping list is supplied')
+    parser.add_argument('--refname', choices=sorted(REFERENCE_MODELS), help='Reference override')
+    parser.add_argument('--name', help='Run directory name (default: generate a fresh name)')
+    parser.add_argument('--fasta', required=True, help='Protein FASTA')
     parser.add_argument('--maplist', '--list', type=str,default='', help='mapping list of structures and genes names')
     parser.add_argument('--structure', type=str,default='', help='files you store structures')
     parser.add_argument('--cleanuse', type=bool, help='whether you have used CLEAN')
@@ -81,26 +86,27 @@ def main():
     add_solver_arguments(parser)
     add_plmsearch_arguments(parser)
     args = parser.parse_args()
+    if args.name is not None and not re.fullmatch(r"(?!\.{1,2}$)[\w.-]+", args.name):
+        parser.error("--name must be a single run name using letters, digits, _, . or -")
     try:
         validate_annotation_options(args.annotation_backend, args.annotation_db,
                                     args.specificity_scores, args.ensemble_threshold)
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    mode=args.mode
-    fasta=args.fasta
-    if fasta=='':
-        print('No fasta file')
-        sys.exit()
+    mode = args.mode or ('structure_alignment' if args.structure or args.maplist else 'plmsearch')
+    fasta = args.fasta
+    selection = None
     try:
+        if args.refname is None:
+            selection = rank_references(fasta, installed_references(Path.cwd()))
         select_solver(args.solver)
-    except (RuntimeError, ValueError) as error:
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
-    refname=args.refname
-    if refname=='':
-        print('please specify a reference name, we chosed yeast as default')
-        sys.exit()
-    refmodel=''
-    name=args.name
+    refname = args.refname or selection["reference"]
+    refmodel = REFERENCE_MODELS[refname]
+    Path("working").mkdir(exist_ok=True)
+    name = args.name or Path(mkdtemp(prefix="gem_", dir="working")).name
+    print(f"Run: {name}, mode: {mode}, reference: {refname}", flush=True)
     listfile=args.maplist
     structurefile=args.structure
     USalignfilter=args.USalignfilter
@@ -122,26 +128,20 @@ def main():
         essential=[i for i in pd.read_excel(args.essentialrxns)['reaction_id']]
     else:
         essential=None
-    if refname == 'ecoli':
-        refmodel = 'ecoli-GEM.xml'
-    if refname == 'yeast':
-        refmodel = 'yeast-GEM.xml'
-    if refname == 'strco':
-        refmodel = 'Sco-GEM.xml'
-    if refname == 'human':
-        refmodel = 'Human-GEM.xml'
-    if refname == 'synechocystis':
-        refmodel = 'iSynCJ816.xml'
-    if refname == 'universal':
-        refmodel = 'universal-GEM.xml'
+    work = Path("working") / name
+    work.mkdir(exist_ok=True)
     try:
-        os.mkdir(f'./working/{name}')
-    except FileExistsError:
-        pass
+        fasta_handle.handle(fasta, name)
+        load_reference_loci(refname)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    manifest = work / "reference_selection.json"
+    if selection is None:
+        selection = {"reference": refname, "method": "explicit"}
+    else:
+        selection["method"] = "diamond"
+    manifest.write_text(json.dumps(selection, indent=2) + "\n", encoding="utf-8")
     write_solver_manifest(f'working/{name}/solver.json')
-    fasta_handle.handle(fasta,name)
-    # Check the mapping resource before loading the large ESM checkpoint.
-    load_reference_loci(refname)
     plmsearch_embedding.embedding_generate(name)
     if mode=='structure_alignment':
         generate_list.generare_list_with_structure(name,listfile,structurefile)
