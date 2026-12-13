@@ -33,8 +33,12 @@ import use_rhea
 import gapfilling
 import use_deepectransformer
 import generate_list
-import legacy_annotation
-import add_reactions_based_pool
+from src.annotation_pipeline import (
+    add_pipeline_arguments,
+    prepare_empty_nonhomolog_inputs,
+    run_annotation_stage,
+    validate_annotation_options,
+)
 from src.solver_config import add_solver_arguments, nonnegative_number, positive_number, select_solver, write_solver_manifest
 from src.plmsearch_pipeline import add_plmsearch_arguments, PlmsearchSettings, run_homolog_search
 from src.reference_mapping import load_reference_loci
@@ -73,9 +77,15 @@ def main():
                         help='memory limit in GB: Gurobi SoftMemLimit / COPT MemLimit; default: 8')
     parser.add_argument('--gapfill-mip-gap', type=nonnegative_number, default=0.01,
                         help='accepted relative MIP gap for gapfilling; default: 0.01')
+    add_pipeline_arguments(parser)
     add_solver_arguments(parser)
     add_plmsearch_arguments(parser)
     args = parser.parse_args()
+    try:
+        validate_annotation_options(args.annotation_backend, args.annotation_db,
+                                    args.specificity_scores, args.ensemble_threshold)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     mode=args.mode
     fasta=args.fasta
     if fasta=='':
@@ -150,13 +160,20 @@ def main():
         run_homolog_search(name, refname, PlmsearchSettings.from_args(args))
     model_build1.modelbuild(refmodel,name)
     model_build2.modelbuild(refmodel, name)
-    use_eggnog.eggnog(name,refname, 1)
-    use_clean.clean_result(name)
-    use_deepectransformer.use_deepectransformer(name)
-    use_rhea.rhea(name,refname)
-    legacy_annotation.nonhome(name, True, True)
-    legacy_annotation.get_spe_reactions(name)
-    add_reactions_based_pool.model_reaction(name, refmodel)
+    if prepare_empty_nonhomolog_inputs(name):
+        print("Nonhomolog annotation: no target proteins; using empty evidence tables.")
+    else:
+        use_eggnog.eggnog(name, refname, 1)
+        use_clean.clean_result(name)
+        use_deepectransformer.use_deepectransformer(name)
+        use_rhea.rhea(name, refname)
+    run_annotation_stage(
+        name, refmodel, annotation_backend=args.annotation_backend,
+        annotation_db=args.annotation_db, specificity_scores=args.specificity_scores,
+        specificity_threshold=args.specificity_threshold,
+        specificity_margin=args.specificity_margin,
+        ensemble_threshold=args.ensemble_threshold,
+    )
     gapfilling.gapfill(
         name,
         refname,

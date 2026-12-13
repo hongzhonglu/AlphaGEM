@@ -1,6 +1,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import torch
@@ -8,6 +9,7 @@ import pickle
 from esm.data import FastaBatchedDataset
 from esm import pretrained
 import torch.serialization as ts
+from src.esm_streaming import STREAM_RECIPE, prepare_streamed_model, streamed_device_lock
 
 if hasattr(ts, "add_safe_globals"):
     ts.add_safe_globals([argparse.Namespace])
@@ -38,8 +40,15 @@ def _input_fingerprint(fasta, esm_model_path):
             "identifier": model_name,
             "checkpoint_sha256": _sha256(checkpoint) if checkpoint.is_file() else None,
         },
-        "recipe": dict(EMBEDDING_RECIPE),
+        "recipe": _embedding_recipe(),
     }
+
+
+def _embedding_recipe():
+    recipe = dict(EMBEDDING_RECIPE)
+    if os.environ.get("ALPHAGEM_ESM_STREAM_GPU") == "1":
+        recipe.update(STREAM_RECIPE)
+    return recipe
 
 
 def _cache_matches(result, manifest_path, fingerprint):
@@ -56,16 +65,30 @@ def _cache_matches(result, manifest_path, fingerprint):
 
 
 def _compute_embeddings(fasta, esm_model_path, nogpu):
+    recipe = _embedding_recipe()
+    if recipe.get("execution") == STREAM_RECIPE["execution"]:
+        with streamed_device_lock():
+            return _compute_embeddings_on_device(fasta, esm_model_path, nogpu, recipe)
+    return _compute_embeddings_on_device(fasta, esm_model_path, nogpu, recipe)
+
+
+def _compute_embeddings_on_device(fasta, esm_model_path, nogpu, recipe):
     dataset = FastaBatchedDataset.from_file(str(fasta))
     if not len(dataset):
         raise ValueError(f"Cannot generate embeddings from an empty FASTA: {fasta}")
     esm_model, alphabet = pretrained.load_model_and_alphabet(str(esm_model_path))
     esm_model.eval()
-    use_gpu = torch.cuda.is_available() and not nogpu
-    if use_gpu:
+    streaming = recipe.get("execution") == STREAM_RECIPE["execution"]
+    if streaming:
+        if nogpu:
+            raise ValueError("CUDA layer streaming conflicts with nogpu=True")
+        esm_model = prepare_streamed_model(esm_model)
+        print("Streaming ESM1b layers on GPU (float32)")
+    use_gpu = streaming or (torch.cuda.is_available() and not nogpu)
+    if use_gpu and not streaming:
         esm_model = esm_model.cuda()
         print("Transferred model to GPU")
-    batches = dataset.get_batch_indices(EMBEDDING_RECIPE["token_budget"], extra_toks_per_seq=1)
+    batches = dataset.get_batch_indices(recipe["token_budget"], extra_toks_per_seq=1)
     data_loader = torch.utils.data.DataLoader(
         dataset,
         collate_fn=alphabet.get_batch_converter(EMBEDDING_RECIPE["truncation_seq_length"]),

@@ -78,6 +78,18 @@ def test_copt_021_uses_native_fixes_without_application_patch():
     assert hasattr(interface.Model, "_has_primal_solution")
 
 
+def test_pool_loader_preserves_selected_solver(tmp_path):
+    from GENERATE_POOL_NEW.mapping_pipeline.resource_loader import load_reaction_pool
+
+    solver_config._interface("copt")
+    cobra.Configuration().solver = "copt"
+    (tmp_path / "models").mkdir()
+    cobra.io.save_json_model(cobra.Model("pool"), str(tmp_path / "models/standard_reaction_pool.json"))
+    pool = load_reaction_pool(resource_dir=tmp_path)
+    assert pool.solver.interface.__name__ == "optlang_copt.interface"
+    assert cobra.Model().solver.interface.__name__ == "optlang_copt.interface"
+
+
 @pytest.mark.parametrize("value", ["0", 0, "0.01"])
 def test_nonnegative_number_accepts_zero_and_positive_values(value):
     assert solver_config.nonnegative_number(value) == float(value)

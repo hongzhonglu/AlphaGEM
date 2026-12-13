@@ -3,8 +3,8 @@ import os
 import time
 import torch
 import pickle
-import torch.nn as nn
 import argparse
+import numpy as np
 from tqdm import tqdm, trange
 from logzero import logger
 from plmsearchtools.plmsearch.plmsearch_util.model import plmsearch
@@ -90,150 +90,68 @@ def esm_similarity_search(query_embedding_dic, target_embedding_dic, device, mod
         protein_pair_dict[query_protein] = sorted(protein_pair_dict[query_protein], key=lambda x: x[1], reverse=True)
     return protein_pair_dict
 
-def ss_predictor(refname,name,threshold=0.8,save_model_path="./plmsearchtools/model/plmsearch.sav"):
-    input_query_embedding = f"./working/{name}/{name}_embedding.pkl"
-    input_target_embedding=f"./working/{refname}_embedding.pkl"
-    with open(input_query_embedding, 'rb') as handle:
-        query_embedding_dic = pickle.load(handle)
-    with open(input_target_embedding, 'rb') as handle:
-        target_embedding_dic = pickle.load(handle)
-    if torch.cuda.is_available() == False:
-        print("GPU selected but none of them is available.")
-        device = "cpu"
-    else:
-        print("We have", torch.cuda.device_count(), "GPUs in total!, we will use as you selected")
-        device = f'cuda:{0}'
+def _threshold_hits(query, target, target_names, threshold, predictor):
+    """Repeat the legacy rounding and product, materializing only retained pairs."""
+    cosine = np.round(cos_similarity(query, target).cpu().numpy(), 4).astype(np.float64)
+    if predictor is not None:
+        probability = np.round(predictor.predict(query, target).cpu().numpy(), 4)
+        # The old code converted rounded values to Python floats before multiplying.
+        np.multiply(cosine, probability, out=cosine, where=cosine <= 0.995)
+    for scores in cosine:
+        columns = np.flatnonzero(scores > threshold)
+        columns = columns[np.argsort(-scores[columns], kind="stable")]
+        yield [(target_names[index], float(scores[index])) for index in columns]
 
+
+def _write_threshold_hits(handle, query_embeddings, target_embeddings, device, predictor, threshold):
+    with torch.no_grad():
+        query_names = list(query_embeddings)
+        target_names = list(target_embeddings)
+        target = torch.stack(list(target_embeddings.values())).to(device)
+        batch_size = 50
+        for i in trange(0, len(query_names), batch_size, desc="Search query proteins batch by batch"):
+            names = query_names[i:i + batch_size]
+            query = torch.stack([query_embeddings[name] for name in names]).to(device)
+            for name, hits in zip(names, _threshold_hits(query, target, target_names, threshold, predictor)):
+                handle.writelines(f"{name}\t{other}\t{score}\n" for other, score in hits)
+            handle.flush()
+
+
+def _read_embeddings(path):
+    with open(path, "rb") as handle:
+        result = pickle.load(handle)
+    if not result:
+        raise ValueError(f"Embedding database is empty: {path}")
+    return result
+
+
+def _predictor(model_path):
+    device = "cuda:0" if torch.cuda.is_available() else "cpu"
+    print(f"PLMSearch device: {device}", flush=True)
+    if model_path is None:
+        return device, None
     model = plmsearch(embed_dim=1280)
-    model.load_pretrained(save_model_path)
-    model.eval()
-    model_methods = model
-    if (device != "cpu"):
-        model = nn.DataParallel(model, device_ids=[0])
-        model_methods = model.module
-    model.to(device)
+    model.load_pretrained(model_path)
+    return device, model.to(device).eval()
 
-    output_search_result = f"./working/{name}/{name}_ss_predictor_filter{str(threshold)}"
 
-    with open(output_search_result, 'w') as f:
-        pass
-
-    batch_size = 50
-    query_keys_all = list(query_embedding_dic.keys())
-
-    search_dict = None
-
-    for i in trange(0, len(query_keys_all), batch_size, desc="Search query proteins batch by batch"):
-        batch_keys = query_keys_all[i:i + batch_size]
-        batch_query_embedding_dic = {k: query_embedding_dic[k] for k in batch_keys}
-        # get sorted pairlist
-        if (save_model_path != None):
-            search_result = plmsearch_search(batch_query_embedding_dic, target_embedding_dic, device, model_methods,
-                                             search_dict)
-        else:
-            search_result = esm_similarity_search(batch_query_embedding_dic, target_embedding_dic, device)
-        with open(output_search_result, 'a') as f:
-            for protein in search_result:
-                for pair in search_result[protein]:
-                    if float(pair[1]) > threshold:
-                        f.write(f"{protein}\t{pair[0]}\t{pair[1]}\n")
+def ss_predictor(refname, name, threshold=0.8, save_model_path="./plmsearchtools/model/plmsearch.sav"):
+    query = _read_embeddings(f"./working/{name}/{name}_embedding.pkl")
+    target = _read_embeddings(f"./working/{refname}_embedding.pkl")
+    device, predictor = _predictor(save_model_path)
+    with open(f"./working/{name}/{name}_ss_predictor_filter{threshold}", "w") as handle:
+        _write_threshold_hits(handle, query, target, device, predictor, threshold)
 
 
 def rhea_search(name, refname, threshold=0.8, save_model_path="./plmsearchtools/model/plmsearch.sav"):
-    input_query_embedding = f"./working/{name}/{name}_embedding.pkl"
-    if torch.cuda.is_available() == False:
-        print("GPU selected but none of them is available.")
-        device = "cpu"
-    else:
-        print("We have", torch.cuda.device_count(), "GPUs in total!, we will use as you selected")
-        device = f'cuda:{0}'
-    with open(input_query_embedding, 'rb') as handle:
-        query_embedding_dic = pickle.load(handle)
+    query = _read_embeddings(f"./working/{name}/{name}_embedding.pkl")
+    device, predictor = _predictor(save_model_path)
+    with open(f"./working/{name}/{name}_rhea_search_filter{threshold}", "w") as handle:
+        for index in range(1, 7):
+            target = _read_embeddings(f"./rhea/rhea_protembedding{index}.pkl")
+            _write_threshold_hits(handle, query, target, device, predictor, threshold)
+            del target
 
-    model = plmsearch(embed_dim=1280)
-    model.load_pretrained(save_model_path)
-    model.eval()
-    model_methods = model
-    if (device != "cpu"):
-        model = nn.DataParallel(model, device_ids=[0])
-        model_methods = model.module
-    model.to(device)
 
-    output_search_result = f"./working/{name}/{name}_rhea_search_filter{str(threshold)}"
-
-    with open(output_search_result, 'w') as f:
-        pass
-
-    batch_size = 50
-    query_keys_all = list(query_embedding_dic.keys())
-
-    search_dict = None
-
-    for i in range(1, 7):
-        input_target_embedding = (f"./rhea/rhea_protembedding{i}.pkl")
-        with open(input_target_embedding, 'rb') as handle:
-            target_embedding_dic = pickle.load(handle)
-
-        for i in trange(0, len(query_keys_all), batch_size, desc="Search query proteins batch by batch"):
-            batch_keys = query_keys_all[i:i + batch_size]
-            batch_query_embedding_dic = {k: query_embedding_dic[k] for k in batch_keys}
-            # get sorted pairlist
-            if (save_model_path != None):
-                search_result = plmsearch_search(batch_query_embedding_dic, target_embedding_dic, device, model_methods,
-                                                 search_dict)
-            else:
-                search_result = esm_similarity_search(batch_query_embedding_dic, target_embedding_dic, device)
-            with open(output_search_result, 'a') as f:
-                for protein in search_result:
-                    for pair in search_result[protein]:
-                        if float(pair[1]) > threshold:
-                            f.write(f"{protein}\t{pair[0]}\t{pair[1]}\n")
-    return None
-
-def ss_predictor_spe(refname,name,threshold=0.8,save_model_path="./plmsearchtools/model/plmsearch.sav"):
-    input_query_embedding = f"./working/{name}/{name}_embedding.pkl"
-    input_target_embedding=f"./working/{refname}_embedding.pkl"
-    with open(input_query_embedding, 'rb') as handle:
-        query_embedding_dic = pickle.load(handle)
-    with open(input_target_embedding, 'rb') as handle:
-        target_embedding_dic = pickle.load(handle)
-    if torch.cuda.is_available() == False:
-        print("GPU selected but none of them is available.")
-        device = "cpu"
-    else:
-        print("We have", torch.cuda.device_count(), "GPUs in total!, we will use as you selected")
-        device = f'cuda:{0}'
-
-    model = plmsearch(embed_dim=1280)
-    model.load_pretrained(save_model_path)
-    model.eval()
-    model_methods = model
-    if (device != "cpu"):
-        model = nn.DataParallel(model, device_ids=[0])
-        model_methods = model.module
-    model.to(device)
-
-    output_search_result = f"./working/{name}/{name}_ss_predictor_filter{str(threshold)}"
-
-    with open(output_search_result, 'w') as f:
-        pass
-
-    batch_size = 50
-    query_keys_all = list(query_embedding_dic.keys())
-
-    search_dict = None
-
-    for i in trange(0, len(query_keys_all), batch_size, desc="Search query proteins batch by batch"):
-        batch_keys = query_keys_all[i:i + batch_size]
-        batch_query_embedding_dic = {k: query_embedding_dic[k] for k in batch_keys}
-        # get sorted pairlist
-        if (save_model_path != None):
-            search_result = plmsearch_search(batch_query_embedding_dic, target_embedding_dic, device, model_methods,
-                                             search_dict)
-        else:
-            search_result = esm_similarity_search(batch_query_embedding_dic, target_embedding_dic, device)
-        with open(output_search_result, 'a') as f:
-            for protein in search_result:
-                for pair in search_result[protein]:
-                    if float(pair[1]) > threshold:
-                        f.write(f"{protein}\t{pair[0]}\t{pair[1]}\n")
+def ss_predictor_spe(refname, name, threshold=0.8, save_model_path="./plmsearchtools/model/plmsearch.sav"):
+    return ss_predictor(refname, name, threshold, save_model_path)

@@ -16,6 +16,8 @@ from src import gapfilling
 
 @pytest.fixture
 def work(tmp_path, monkeypatch):
+    # COBRA constructs its default solver before Model.solver can be assigned.
+    monkeypatch.setattr(cobra.Configuration(), "solver", "glpk")
     monkeypatch.chdir(tmp_path)
     work = tmp_path / 'working/test'
     work.mkdir(parents=True)
@@ -34,7 +36,6 @@ def hit(reference, target, score):
 
 def model():
     result = cobra.Model('regression')
-    result.solver = 'glpk'
     reaction = cobra.Reaction('R1')
     reaction.gene_reaction_rule = 'YER060W or (YER060W-A and OTHER)'
     result.add_reactions([reaction])

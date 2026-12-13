@@ -140,10 +140,13 @@ def has_feasible_incumbent(model):
     return value is not None and isfinite(value)
 
 
-def has_growth(model, solution, threshold=0):
-    value = solution.objective_value
+def has_growth_value(model, value, threshold=0):
     return (value is not None and isfinite(value) and value > threshold
             and has_feasible_incumbent(model))
+
+
+def has_growth(model, solution, threshold=0):
+    return has_growth_value(model, solution.objective_value, threshold)
 
 
 def require_growth(model, stage):
@@ -157,7 +160,7 @@ def require_growth(model, stage):
 
 
 def fill_with_validated_incumbent(gapfiller):
-    """Accept a resource-limited MIP only after validating its incumbent."""
+    """Accept only a reaction set that reaches the growth target in a separate LP."""
     try:
         return fill_with_validation_retry(gapfiller)
     except (cobra.exceptions.OptimizationError, RuntimeError) as error:
@@ -169,18 +172,53 @@ def fill_with_validated_incumbent(gapfiller):
             raise RuntimeError(
                 f'Gapfilling failed without a feasible incumbent (status={status}).'
             ) from error
-        primals = gapfiller.model.solver.primal_values.values()
-        if any(value is None or not isfinite(value) for value in primals):
+        primals = gapfiller.model.solver.primal_values
+        if any(value is None or not isfinite(value) for value in primals.values()):
             raise RuntimeError('Gapfilling incumbent contains missing flux values.') from error
         reactions = []
+        inactive = []
         for indicator in gapfiller.indicators:
             value = indicator._get_primal()
             if value is None or not isfinite(value):
                 raise RuntimeError('Gapfilling incumbent contains missing indicators.') from error
+            reaction = gapfiller.model.reactions.get_by_id(indicator.rxn_id)
             if value > gapfiller.integer_threshold:
-                reactions.append(gapfiller.model.reactions.get_by_id(indicator.rxn_id))
+                reactions.append(reaction)
+            else:
+                inactive.append(reaction)
         try:
             valid = gapfiller.validate(reactions)
+            if (not valid and status == 'optimal' and gapfiller.integer_threshold == 1e-9
+                    and 'copt' in gapfiller.model.solver.interface.__name__.lower()):
+                # A small flux can be carried by a near-zero binary under the MIP's
+                # tolerances, for example in synthesis of a trace biomass cofactor.
+                # Recheck the actual flux support on the original draft before export.
+                feasibility = gapfiller.model.solver.configuration.tolerances.feasibility
+                used = [reaction for reaction in inactive
+                        if abs(primals[reaction.id] - primals[reaction.reverse_id]) > feasibility]
+
+                def reaches_target(extra):
+                    # COBRA GapFiller.validate collects metabolites by object identity
+                    # before adding reactions. Separate detached reaction copies can
+                    # then introduce the same new metabolite ID more than once.
+                    # Model.add_reactions binds each copy to the original LP by ID.
+                    with gapfiller.original_model as trial:
+                        trial.add_reactions([reaction.copy() for reaction in reactions + extra])
+                        trial.solver.update()
+                        trial.solver.problem.reset()
+                        growth = trial.slim_optimize()
+                        return trial.solver.status == 'optimal' and growth >= gapfiller.lower_bound
+
+                if used and reaches_target(used):
+                    # Keep only the extra reactions needed to pass the same LP check.
+                    for reaction in used.copy():
+                        reduced = [item for item in used if item is not reaction]
+                        if reaches_target(reduced):
+                            used = reduced
+                    reactions.extend(used)
+                    valid = True
+                    print('Validated extra reactions carrying flux at near-zero indicators: '
+                          + ', '.join(reaction.id for reaction in used))
         except Exception as validation_error:
             raise RuntimeError('Could not validate the gapfilling incumbent.') from validation_error
         if not valid:
@@ -330,9 +368,10 @@ def gapfill(name, refname, refmodelname, grothmedium='min', esstinal=None,
         with model2:
             cobra.manipulation.delete.knock_out_model_genes(model2,[geneid])
             try:
-              if not has_growth(model2, model2.optimize(), threshold=0.5*filter1):
-                num_nonreactions=num_nonreactions+[r.id for r in geneid.reactions]
-                continue
+                # This filter only uses biomass and the native solver status.
+                if not has_growth_value(model2, model2.slim_optimize(), threshold=0.5 * filter1):
+                    num_nonreactions += [r.id for r in geneid.reactions]
+                    continue
             except:
                 num_nonreactions=num_nonreactions+[r.id for r in geneid.reactions]
                 continue

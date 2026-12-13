@@ -32,11 +32,12 @@ def premodel(ymod,canmod,cangenes):
         if i not in homogenes:
             delgene.append(ymod.genes.get_by_id(i))
     cobra.manipulation.remove_genes(ymod, delgene)
-    for b in range(len(ymod.reactions)):
-        if (ymod.reactions[b].upper_bound != 0) or (ymod.reactions[b].lower_bound != 0):
-            canmod.add_reactions([ymod.reactions[b]])
-        elif (ymod.reactions[b].gene_reaction_rule == ''):
-            canmod.add_reactions([ymod.reactions[b]])
+    # Keep the original selection and order; let COBRA populate the solver once.
+    reactions = [
+        reaction for reaction in ymod.reactions
+        if reaction.upper_bound != 0 or reaction.lower_bound != 0 or reaction.gene_reaction_rule == ''
+    ]
+    canmod.add_reactions(reactions)
     print(len(canmod.reactions))
     return canmod
 

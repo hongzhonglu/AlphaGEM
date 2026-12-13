@@ -14,7 +14,8 @@ import pickle
 import re
 
 import pandas as pd
-from rdflib import Graph, URIRef
+from rdflib import Graph, RDFS, URIRef
+from rdflib.plugins.stores.memory import Memory
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +23,23 @@ SCORE_COLUMNS = ["reaction", "rhea", "anno_A", "anno_B", "anno_C", "anno_D", "fi
 SOURCE_COLUMNS = {"clean": "anno_A", "eggnog_mapper": "anno_B",
                   "deepec": "anno_C", "plmsearch": "anno_D"}
 SOURCE_WEIGHTS = {"anno_A": 0.2, "anno_B": 0.3, "anno_C": 0.2, "anno_D": 0.1}
+RHEA_EC = URIRef("http://rdf.rhea-db.org/ec")
+RHEA_REACTION = URIRef("http://rdf.rhea-db.org/Reaction")
+
+
+class _DirectRheaAssociationStore(Memory):
+    """Keep exactly the triples read by the legacy EC association query."""
+
+    def add(self, triple, context, quoted=False):
+        _, predicate, obj = triple
+        if predicate == RHEA_EC or (predicate == RDFS.subClassOf and obj == RHEA_REACTION):
+            super().add(triple, context, quoted=quoted)
+
+
+def _read_rhea_associations(path):
+    graph = Graph(store=_DirectRheaAssociationStore())
+    graph.parse(path, format="xml")
+    return graph
 
 
 def _gene_id(value):
@@ -55,6 +73,12 @@ def calculate_score(row):
 
 def findtargetreaction(g, ec):
     """Use only the original RDF association, including its 100-result limit."""
+    enzyme = URIRef("http://purl.uniprot.org/enzyme/" + str(ec).strip())
+    direct = [subject for subject in g.subjects(RHEA_EC, enzyme)
+              if (subject, RDFS.subClassOf, RHEA_REACTION) in g]
+    if len(direct) <= 100:
+        return [str(subject).rsplit("/", 1)[-1] for subject in direct]
+    # Above the cap, retain the original SPARQL traversal and its selected rows.
     query = """
         PREFIX rh: <http://rdf.rhea-db.org/>
         PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
@@ -64,7 +88,6 @@ def findtargetreaction(g, ec):
         }
         LIMIT 100
     """
-    enzyme = URIRef("http://purl.uniprot.org/enzyme/" + str(ec).strip())
     return [str(row.x).rsplit("/", 1)[-1]
             for row in g.query(query, initBindings={"enzyme": enzyme})]
 
@@ -77,8 +100,7 @@ def nonhome(name, clean_use=True, deepec_use=True, plm_use=True, ecgraph=False,
     isolated output, pass that directory as get_spe_reactions(work_dir=...).
     """
     work_dir, output_dir, resource_root = _directories(name, work_dir, output_dir, resource_root)
-    graph = Graph()
-    graph.parse(resource_root / "rhea/rhea.rdf", format="xml")
+    graph = _read_rhea_associations(resource_root / "rhea/rhea.rdf")
     kegg_table = pd.read_csv(resource_root / "data_available/rhea2kegg_reaction.tsv", sep="\t")
     kegg_to_rhea = kegg_table.set_index("ID")["MASTER_ID"].to_dict()
     records, ec_cache = [], {}

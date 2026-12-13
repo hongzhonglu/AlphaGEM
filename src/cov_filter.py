@@ -1,107 +1,79 @@
-import pandas as pd
-import pandas as pd
-from Bio import SeqIO
-from Bio.Blast.Applications import NcbiblastpCommandline
-
-import pandas as pd
-from Bio import SeqIO
-from Bio.Blast.Applications import NcbiblastpCommandline
-import tqdm
-import matplotlib.pyplot as plt
+from concurrent.futures import ThreadPoolExecutor
 import os
-import glob
+from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
+from threading import get_ident
+
+import pandas as pd
+from Bio import SeqIO
+from tqdm import tqdm
+
 from src.reference_mapping import map_reference_pairs
-import tqdm
-#from matplotlib_venn import venn2
-def result_blast(name,refname,threshold):
-    # 读取DataFrame
-    yea = pd.read_excel(f"./data_available/{refname}.xlsx")
-    gene_dict = yea.set_index('Gene Names (ordered locus)')['Entry'].to_dict()
-    gene_dict2 = yea.set_index('Entry')['Gene Names (ordered locus)'].to_dict()
 
-    df = pd.read_excel(f'./working/{name}/{name}_ss_homolog{threshold}.xlsx')  # 假设您的CSV文件名为gene_pairs.csv
 
-    # 读取FASTA文件并创建基因名称到序列的映射
-    def load_fasta(file):
-        seq_dict = {}
-        for record in SeqIO.parse(file, "fasta"):
-            a=record.id
-            if "|" in a:
-                a=a.split("|")[1]
-            seq_dict[a] = record.seq
-        return seq_dict
+PAIR_BLAST_COLUMNS = [
+    "Gene1", "Gene2", "E-value", "Score", "Identity", "Alignment Length", "COV1", "COV2",
+]
 
-    fasta1 = f"./data_available/{refname}.fasta"
-    fasta2 = f"./working/{name}/{name}.fasta"
 
-    seq_dict1 = load_fasta(fasta1)
-    seq_dict2 = load_fasta(fasta2)
+def _load_pairs_fasta(path):
+    return {record.id.split("|")[1] if "|" in record.id else record.id: record.seq
+            for record in SeqIO.parse(path, "fasta")}
 
-    # 进行BLAST比对并保存结果
-    blast_results = []
 
-    for index, row in df.iterrows():
-        gene1 = gene_dict[row[0]]
-        gene2 = row[1]
+def _pair_blast(pair, scratch):
+    locus, reference, target, reference_seq, target_seq = pair
+    thread = get_ident()
+    query_file = Path(scratch) / f"query_{thread}.fasta"
+    subject_file = Path(scratch) / f"subject_{thread}.fasta"
+    query_file.write_text(f">{reference}\n{reference_seq}\n", encoding="ascii")
+    subject_file.write_text(f">{target}\n{target_seq}\n", encoding="ascii")
+    command = ["blastp", "-query", str(query_file), "-subject", str(subject_file), "-outfmt", "6"]
+    try:
+        output = subprocess.run(command, check=True, capture_output=True, text=True).stdout
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(f"Pair BLAST failed for {reference} and {target}: {error.stderr.strip()}") from error
+    min_evalue = float("inf")
+    best = None
+    for line in output.splitlines():
+        fields = line.split("\t")
+        evalue = float(fields[10])
+        if evalue < min_evalue:
+            min_evalue = evalue
+            alignment_length = int(fields[3])
+            best = (locus, target, evalue, float(fields[11]), float(fields[2]), alignment_length,
+                    alignment_length / len(reference_seq), alignment_length / len(target_seq))
+    return best
 
-        if gene1 in seq_dict1 and gene2 in seq_dict2:
-            seq1 = seq_dict1[gene1]
-            seq2 = seq_dict2[gene2]
 
-            # 创建临时FASTA文件
-            with open(f"./working/{name}/temp1.fasta", "w") as f:
-                f.write(f">{gene1}\n{seq1}\n")
-            with open(f"./working/{name}/temp2.fasta", "w") as f:
-                f.write(f">{gene2}\n{seq2}\n")
+def result_blast(name, refname, threshold):
+    """Keep BLAST statistics for each individual pair and preserve input order."""
+    work = Path("working") / name
+    reference_data = Path("data_available")
+    reference = pd.read_excel(reference_data / f"{refname}.xlsx")
+    locus_to_entry = reference.set_index("Gene Names (ordered locus)")["Entry"].to_dict()
+    reference_seqs = _load_pairs_fasta(reference_data / f"{refname}.fasta")
+    target_seqs = _load_pairs_fasta(work / f"{name}.fasta")
+    candidate_pairs = pd.read_excel(work / f"{name}_ss_homolog{threshold}.xlsx")
+    pairs = []
+    for locus, target in candidate_pairs[[0, 1]].itertuples(index=False, name=None):
+        entry = locus_to_entry[locus]
+        if entry in reference_seqs and target in target_seqs:
+            pairs.append((locus, entry, target, reference_seqs[entry], target_seqs[target]))
 
-            # 运行BLAST比对
-            blastp_cline = NcbiblastpCommandline(query=f"./working/{name}/temp1.fasta", subject=f"./working/{name}/temp2.fasta", outfmt=6, out=f"./working/{name}/temp_blast_results.txt")
-            stdout, stderr = blastp_cline()
-
-            # 解析BLAST结果，找出最小E-value的比对
-            min_e_value = float('inf')
-            best_result = None
-
-            with open(f"./working/{name}/temp_blast_results.txt") as result_handle:
-                for line in tqdm.tqdm(result_handle):
-                    fields = line.strip().split('\t')
-                    e_value = float(fields[10])
-                    score = float(fields[11])
-                    identities = float(fields[2])
-                    align_length = int(fields[3])
-
-                    if e_value < min_e_value:
-                        min_e_value = e_value
-                        best_result = {
-                            "Gene1": row[0],
-                            "Gene2": gene2,
-                            "E-value": e_value,
-                            "Score": score,
-                            "Identity": identities,
-                            "Alignment Length": align_length
-                        }
-
-            # 将最小E-value的比对结果添加到blast_results中
-            if best_result:
-                blast_results.append(best_result)
-    # 保存结果到DataFrame
-    result_df = pd.DataFrame(blast_results, columns=[
-        "Gene1", "Gene2", "E-value", "Score", "Identity", "Alignment Length", "COV1", "COV2"
-    ])
-    query_lengths = get_gene_lens(f"{name}.fasta", in_folder=f'./working/{name}')
-    subject_lengths = get_gene_lens(f"{refname}.fasta", in_folder="./data_available")
-
-    for index, row in result_df.iterrows():
-        benchlen = subject_lengths[gene_dict[row["Gene1"]]]
-        tarlen = query_lengths[row["Gene2"]]
-        cov1 = row["Alignment Length"] / benchlen
-        cov2 = row["Alignment Length"] / tarlen
-        result_df.loc[index, "COV1"] = cov1
-        result_df.loc[index, "COV2"] = cov2
-
-    result_df.to_csv(f"./working/{name}/{name}_ss_{str(threshold)}_blast_results.csv", index=False)
-    return result_df
+    rows = []
+    if pairs:
+        workers = int(os.environ.get("ALPHAGEM_PAIR_BLAST_THREADS", "4"))
+        if workers < 1:
+            raise ValueError("ALPHAGEM_PAIR_BLAST_THREADS must be a positive integer")
+        with TemporaryDirectory(prefix="pair-blast-", dir=work) as scratch:
+            with ThreadPoolExecutor(max_workers=min(workers, len(pairs))) as pool:
+                hits = pool.map(lambda pair: _pair_blast(pair, scratch), pairs)
+                rows = [hit for hit in tqdm(hits, total=len(pairs), desc="Pair BLAST") if hit is not None]
+    result = pd.DataFrame(rows, columns=PAIR_BLAST_COLUMNS)
+    result.to_csv(work / f"{name}_ss_{threshold}_blast_results.csv", index=False)
+    return result
 
 
 def get_gene_lens(query, in_folder='prots'):
@@ -157,8 +129,13 @@ def get_gene_lens_frame(query, in_folder='prots'):
 
 def get_bbh(query, subject, in_fold1,in_fold2,cov_thre):
     #     #Utilize the defined protein BLAST function
-    run_blastp(query, subject,in_folder1=in_fold1,in_folder2=in_fold2,out="%s/target_bench.txt"%in_fold1)
-    run_blastp(subject, query,in_folder1=in_fold2,in_folder2=in_fold1,out="%s/bench_target.txt"%in_fold1)
+    threads = int(os.environ.get("ALPHAGEM_BBH_THREADS", "1"))
+    if threads < 1:
+        raise ValueError("ALPHAGEM_BBH_THREADS must be a positive integer")
+    run_blastp(query, subject, in_folder1=in_fold1, in_folder2=in_fold2,
+               out=f"{in_fold1}/target_bench.txt", threads=threads)
+    run_blastp(subject, query, in_folder1=in_fold2, in_folder2=in_fold1,
+               out=f"{in_fold1}/bench_target.txt", threads=threads)
 
     query_lengths = get_gene_lens_frame(query, in_fold1)
     subject_lengths = get_gene_lens_frame(subject, in_fold2)
