@@ -1,8 +1,7 @@
-"""Run one general EZSpecificity fold on its trusted public example features.
+"""Run a pinned EZSpecificity fold on validated, ordered inputs.
 
-The input is a benchmark row, not a new protein or an AGD reaction identifier.
-The upstream loader deserializes pickles, so check the local example snapshot
-before opening LMDB. No training, docking, ligand-only fallback or imputation.
+Only the public benchmark entry point deserializes the verified example LMDB.
+The target entry point in ezspecificity_batch uses a separate label-free loader.
 """
 
 import csv
@@ -166,11 +165,18 @@ def _score(model, loader, rows):
 
 
 def predict(ez_root, data_dir, rows, *, fold=0, batch_size=4):
+    """Score verified benchmark rows only, never arbitrary LMDB files."""
+    directory = Path(data_dir).resolve(strict=True)
+    _validate_rows(rows, directory)
+    return _run_fold(ez_root, rows, fold, batch_size,
+                     lambda config, cls: _loader(config, directory, rows, cls))
+
+
+def _run_fold(ez_root, rows, fold, batch_size, make_loader):
     """Return CPU logits and uncalibrated sigmoid scores in input order."""
     if type(fold) is not int or fold not in range(4) or type(batch_size) is not int or batch_size < 1:
         raise ValueError("Expected general fold 0–3 and a positive batch size")
-    root, directory = Path(ez_root).resolve(strict=True), Path(data_dir).resolve(strict=True)
-    _validate_rows(rows, directory)
+    root = Path(ez_root).resolve(strict=True)
     tag = f"complete-full-random-all-{fold}-complex"
     run = root / "saved_model" / tag / "run_0"
     config_path, checkpoint = run / f"{tag}.yml", run / "models/best-checkpoint.ckpt"
@@ -195,7 +201,7 @@ def predict(ez_root, data_dir, rows, *, fold=0, batch_size=4):
         model = model_cls(config).cpu().eval()
         state = torch.load(checkpoint, map_location="cpu", weights_only=True)
         model.load_state_dict(state["state_dict"], strict=True)
-        loader = _loader(config, directory, rows, dataset_cls)
+        loader = make_loader(config, dataset_cls)
         scores = _score(model, loader, rows)
     return dict(checkpoint_sha256=digest, config_sha256=config_digest,
                 fold=fold, scores=scores)

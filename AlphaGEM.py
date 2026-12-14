@@ -32,16 +32,23 @@ def main():
     # has a different input contract; reject irrelevant FASTA/legacy flags.
     router = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     router.add_argument("--annotation-backend", action="append")
+    router.add_argument("--ez-stage", action="store_true")
     selected, _ = router.parse_known_args()
     if len(selected.annotation_backend or []) > 1:
         router.error("Specify --annotation-backend only once")
+    if selected.ez_stage:
+        if selected.annotation_backend != ["agd"]:
+            router.error("--ez-stage requires --annotation-backend agd")
+        from src.agd_ez_stage import main as ez_main
+        raise SystemExit(ez_main(as_backend=True))
     if selected.annotation_backend == ["agd"]:
         from src.agd_insertion import main as agd_main
         raise SystemExit(agd_main(as_backend=True))
 
     parser = argparse.ArgumentParser(description="Reconstruct a metabolic model with AlphaGEM.",
                                      allow_abbrev=False,
-                                     epilog="Use --annotation-backend agd --help for AGD migration and insertion.")
+                                     epilog="Use --annotation-backend agd --help for AGD migration and insertion; "
+                                            "add --ez-stage for archived direct-annotation scoring.")
     parser.add_argument('--mode',type=str,default='structure_alignment',choices=['structure_alignment','plmsearch'])
     parser.add_argument('--refname', default='yeast',type=str, help='reference name',choices=['yeast','human','ecoli','strco','synechocystis'])
     parser.add_argument('--name', type=str, help='target GEMs name')

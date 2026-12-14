@@ -1,5 +1,9 @@
 # AGD structures and EZSpecificity
 
+For real scoring of externally prepared, label-free target complexes from
+all four tools, see the [incremental direct annotation stage](agd-ez-stage.md).
+The `audit-target` command below remains a coverage diagnostic only.
+
 These commands inspect the AGD v2.7 reaction catalogue, run a registered
 EZSpecificity example and diagnose target feature coverage. They do not
 make reaction or GPR assignments, alter a reconstruction, or change the
