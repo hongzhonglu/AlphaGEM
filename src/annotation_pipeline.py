@@ -14,13 +14,14 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DB = ROOT / "GENERATE_POOL_NEW/COMPLETE-POOL/ANNOTATION-DB/v2026.09.24/annotation.sqlite"
 
 
-def add_pipeline_arguments(parser):
+def add_pipeline_arguments(parser, *, include_agd=False):
+    backends = ["legacy", "database"] + (["agd"] if include_agd else [])
     parser.add_argument(
-        "--annotation-backend", choices=["legacy", "database"], default="legacy",
+        "--annotation-backend", choices=backends, default="legacy",
         help="legacy: original Rhea resources; database: opt-in experimental specificity workflow (default: %(default)s)",
     )
     parser.add_argument("--annotation-db", type=Path, default=DEFAULT_DB,
-                        help="experimental database backend only")
+                        help="SQLite database for the selected database backend")
     parser.add_argument("--specificity-scores", type=Path,
                         help="database only: content-bound real enzyme/substrate model scores JSON")
     parser.add_argument("--specificity-threshold", type=float, default=0.8,

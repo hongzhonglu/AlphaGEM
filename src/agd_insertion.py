@@ -5,8 +5,10 @@ the target-specific compartment assignment and complete catalytic evidence.
 """
 
 import argparse
+from collections import Counter
 from hashlib import sha256
 import json
+import math
 from pathlib import Path
 import re
 import tempfile
@@ -14,7 +16,7 @@ import warnings
 
 from Bio import SeqIO
 from cobra.core.gene import GPR
-from cobra.io import load_json_model, model_to_dict, read_sbml_model, save_json_model
+from cobra.io import load_json_model, model_to_dict, read_sbml_model, save_json_model, write_sbml_model
 
 from .agd_reaction_database import AGDReactionDatabase
 from .agd_references import load_reference
@@ -197,20 +199,66 @@ def _verify_existing(path, ref, hashes):
                 hashes["target_fasta"] = inputs["target_fasta"]
             elif "target_fasta" in hashes:
                 raise ValueError("No target provenance on prior model; use --from-search")
-            return
+            return previous.get("draft")
     raise ValueError("Unverified model/template combination; use --from-search to regenerate the draft")
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", type=Path, required=True)
+def _verify_migration_draft(model, draft, target_genes):
+    from cobra.util.solver import linear_reaction_coefficients
+
+    if (not target_genes or not model.genes
+            or not {g.id for g in model.genes} <= target_genes
+            or any(len(getattr(model, attr)) != draft.get(attr)
+                   for attr in ("reactions", "metabolites", "genes"))
+            or model.objective.direction != draft.get("objective_direction")
+            or {r.id: n for r, n in linear_reaction_coefficients(model).items()} != draft.get("objective")
+            or model.id not in {draft["name"], draft["name"] + "-GEM"}):
+        raise ValueError("Expected unmodified native draft for this target")
+
+
+def _growth_check(model):
+    value = model.slim_optimize()
+    if model.solver.status != "optimal" or not math.isfinite(value) or value <= 1e-6:
+        raise ValueError("Archived changes do not restore a positive feasible model objective")
+    return float(value)
+
+
+def _check_export(original, loaded, expected_growth):
+    from cobra.util.solver import linear_reaction_coefficients
+
+    def signature(model):
+        return (
+            model.id, model.objective.direction, {g.id for g in model.genes},
+            {r.id: n for r, n in linear_reaction_coefficients(model).items()},
+            {m.id: (m.compartment, m.formula, m.charge) for m in model.metabolites},
+            {r.id: (r.bounds, r.gene_reaction_rule, {m.id: n for m, n in r.metabolites.items()})
+             for r in model.reactions},
+        )
+
+    if signature(original) != signature(loaded):
+        raise ValueError("Export changed the model, its objective or its GPRs")
+    if not math.isclose(_growth_check(loaded), expected_growth, abs_tol=1e-7, rel_tol=1e-6):
+        raise ValueError("Export changed the optimal objective")
+
+
+def main(argv=None, *, as_backend=False):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    if as_backend:
+        parser.add_argument("--annotation-backend", choices=["agd"], required=True)
+    parser.add_argument("--db", "--annotation-db", type=Path, required=True)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--model", type=Path, help="Native SBML or verified export with its audit.json")
     source.add_argument("--from-search", type=Path,
                         help="Completed PLM directory: reuse search and rebuild only the reference-dependent draft")
     parser.add_argument("--resource-root", type=Path, default=Path(__file__).resolve().parents[1],
                         help="Root with the reference SBML and reference protein assets")
-    parser.add_argument("--decisions", type=Path, required=True, help="JSON array of resolved assignments")
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--decisions", type=Path, help="JSON array of resolved assignments")
+    inputs.add_argument("--migrate-legacy", type=Path,
+                        help="Archive of this target's previous model, GPRs and insertion ledger")
+    parser.add_argument("--legacy-sha256", help="Expected digest of the archived final model JSON")
+    parser.add_argument("--restore-delta", action="store_true",
+                        help="Reapply the verified archived gapfill delta and require a feasible export")
     parser.add_argument("--reference-model", help="Required for --model; inferred from --from-search")
     parser.add_argument("--template", type=Path, help="Optional assertion of native template identity")
     parser.add_argument("--target-fasta", type=Path, help="Normalized target FASTA; required for GPRs")
@@ -218,31 +266,43 @@ def main(argv=None):
     parser.add_argument("--dry-run", action="store_true", help="Audit the entire batch without exporting")
     add_solver_arguments(parser)
     args = parser.parse_args(argv)
+    if bool(args.migrate_legacy) != bool(args.legacy_sha256) or (args.restore_delta and not args.migrate_legacy):
+        parser.error("Use --legacy-sha256 and optionally --restore-delta only with --migrate-legacy")
+    if args.migrate_legacy:
+        args.migrate_legacy = args.migrate_legacy.resolve(strict=True)
+        if args.output_dir.resolve().is_relative_to(args.migrate_legacy):
+            parser.error("Keep AGD results outside the preserved model archive")
+        if args.model and not args.target_fasta:
+            args.target_fasta = args.migrate_legacy / f"{args.migrate_legacy.name}.fasta"
     if args.output_dir.exists():
         parser.error("Output directory already exists")
     if args.from_search and args.output_dir.resolve().is_relative_to(args.from_search.resolve()):
         parser.error("Keep AGD results outside the preserved PLM search")
+    draft = None
+    decisions = None
     try:
         ref = _bind_reference(args)
-        hashes = dict(db=ref.db_sha256, template=ref.sha256, decisions=_digest(args.decisions))
+        hashes = dict(db=ref.db_sha256, template=ref.sha256)
+        if args.decisions:
+            raw = args.decisions.read_bytes()
+            hashes["decisions"] = sha256(raw).hexdigest()
+            decisions = json.loads(raw, object_pairs_hook=_checked_object)
         if args.target_fasta:
             hashes["target_fasta"] = _digest(args.target_fasta)
         if args.model:
             hashes["model"] = _digest(args.model)
-            _verify_existing(args.model, ref, hashes)
+            draft = _verify_existing(args.model, ref, hashes)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     target_genes = None
     if args.target_fasta:
         target_genes = _target_ids(args.target_fasta)
-    decisions = json.loads(args.decisions.read_text(encoding="utf-8"), object_pairs_hook=_checked_object)
     select_solver(args.solver)
 
     def read_model(path):
         reader = load_json_model if path.suffix.lower() == ".json" else read_sbml_model
         return reader(str(path))
 
-    draft = None
     if args.from_search:
         from .agd_draft import build_draft
         with tempfile.TemporaryDirectory(prefix="alphagem-agd-") as stage:
@@ -256,13 +316,40 @@ def main(argv=None):
     else:
         model = read_model(args.model)
     template = model if hashes.get("model") == ref.sha256 else read_sbml_model(str(ref.path))
-    with AGDReactionDatabase(ref.db_path) as db:
-        changed, rows = apply_batch(model, db, decisions, reference_model=ref.namespace,
-                                    reference_template=template, target_genes=target_genes)
+    if args.migrate_legacy:
+        from .agd_archive import load_archive, migrate_archive
+        if (not draft or draft["reference_sha256"] != ref.sha256 or draft["db_sha256"] != ref.db_sha256
+                or draft["target_sha256"] != hashes["target_fasta"]):
+            parser.error("Migration requires a verified target draft from this AGD release")
+        _verify_migration_draft(model, draft, target_genes)
+        archive = load_archive(args.migrate_legacy, args.legacy_sha256, draft)
+        hashes.update({"legacy_" + k: v for k, v in archive["hashes"].items()})
+        with AGDReactionDatabase(ref.db_path) as db:
+            changed, rows = migrate_archive(model, db, archive, reference=ref, template=template,
+                                            target_genes=target_genes, root=args.resource_root)
+    else:
+        with AGDReactionDatabase(ref.db_path) as db:
+            changed, rows = apply_batch(model, db, decisions, reference_model=ref.namespace,
+                                        reference_template=template, target_genes=target_genes)
     failed = any(row["status"] == "conflict" for row in rows)
+    if args.migrate_legacy and not any(r["status"] in {"migrated", "reuse"} for r in rows):
+        failed = True
     status = "rejected" if failed else ("checked" if args.dry_run else "committed")
     report = dict(status=status, input_sha256=hashes, reference_model=ref.namespace,
-                  reference_name=ref.name, template_path=str(ref.path), rows=rows, draft=draft)
+                  reference_name=ref.name, template_path=str(ref.path), rows=rows, draft=draft,
+                  counts=dict(Counter(r["status"] for r in rows)))
+    if args.restore_delta and not failed:
+        from .agd_archive_delta import restore_delta
+        changed, report["delta"] = restore_delta(changed, template, args.migrate_legacy, target_genes, archive)
+        if not {g.id for g in changed.genes} <= target_genes:
+            raise ValueError("Non-target genes in restored model")
+        # The historical '-GEM' suffix is not a valid SBML SId.
+        report["original_model_id"] = changed.id
+        changed.id = re.sub(r"[^A-Za-z0-9_]", "_", changed.id)
+        if not re.match(r"[A-Za-z_]", changed.id):
+            changed.id = "_" + changed.id
+        report["model_id"] = changed.id
+        report["objective"] = _growth_check(changed)
     args.output_dir.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output_dir.parent) as temp:
         staged = Path(temp) / "result"
@@ -273,6 +360,12 @@ def main(argv=None):
             if _snapshot(load_json_model(str(path))) != _snapshot(changed):
                 raise RuntimeError("COBRA JSON re-read mismatch; model not published")
             report["model_sha256"] = _digest(path)
+            if args.restore_delta:
+                sbml = staged / "model.xml"
+                write_sbml_model(changed, str(sbml))
+                _check_export(changed, read_sbml_model(str(sbml)), report["objective"])
+                _check_export(changed, load_json_model(str(path)), report["objective"])
+                report["sbml_sha256"] = _digest(sbml)
         (staged / "audit.json").write_text(
             json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8"
         )
