@@ -1,3 +1,4 @@
+from pathlib import Path
 from src.gpr_transfer import has_gene_token, replace_gene_token
 import cobra
 import pandas as pd
@@ -5,9 +6,9 @@ import numpy as np
 import time
 
 
-def gx_get(name):
+def gx_get(name, work_dir):
     global gx3
-    gx3 = pd.read_excel(f'working/{name}/matrix_homolog{name}.xlsx')
+    gx3 = pd.read_excel(work_dir / f'matrix_homolog{name}.xlsx')
     return gx3
 m = 0
 allgenes=[]
@@ -109,15 +110,18 @@ def change_gpr(canmod,cangenes,dict):
 
 
 
-def modelbuild(refmodel,name=''):
+def modelbuild(refmodel, name='', *, work_dir=None):
+    global gx4
+    gx4 = []
+    work_dir = Path(work_dir) if work_dir is not None else Path("working") / name
     cangenes = []
     canmod = cobra.Model(f'{name}_model')
     global ymod
     # if refmodel=='yeast-GEM.xml' or refmodel=='Sco-GEM.xml' or refmodel=='Human-GEM.xml' or refmodel=='iSynCJ816.xml' or refmodel=='universal-GEM.xml':
-    ymod = cobra.io.read_sbml_model(f'models/{refmodel}')
+    ymod = cobra.io.read_sbml_model(str(Path('models') / refmodel))
     # if refmodel=='iML1515.json' :
     #     ymod = cobra.io.load_json_model(f'models/{refmodel}')
-    gx3=gx_get(name)
+    gx3=gx_get(name, work_dir)
     gx3.columns=['number','refmodelgene','tarmodelgene']
     dict={}
     for groups in gx3.groupby('refmodelgene'):
@@ -127,12 +131,12 @@ def modelbuild(refmodel,name=''):
     canmod=premodel(ymod,canmod,cangenes)
     cangenes = pregenes(cangenes,canmod)
     #delete_or()
-    if refmodel!='Sco-GEM.xml':
+    if Path(refmodel).name != 'Sco-GEM.xml':
         canmod=change_gpr(canmod,cangenes,dict)
     else:
         canmod=change_gpr_forsco(canmod,cangenes)
     # Updating a COBRA GPR leaves the old gene object in the model collection.
     cobra.manipulation.remove_genes(canmod, [gene for gene in canmod.genes if not gene.reactions])
-    cobra.io.save_yaml_model(canmod, f'working/{name}/model1{name}.yml')
+    cobra.io.save_yaml_model(canmod, work_dir / f'model1{name}.yml')
     end_time = time.time()
     print('the time it cost is' + str(end_time - start_time) + 's')
