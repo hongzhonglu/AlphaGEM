@@ -17,6 +17,7 @@ from cobra.core.gene import GPR
 from cobra.io import load_json_model, model_to_dict, read_sbml_model, save_json_model
 
 from .agd_reaction_database import AGDReactionDatabase
+from .agd_references import load_reference
 from .solver_config import add_solver_arguments, select_solver
 
 
@@ -155,13 +156,63 @@ def _target_ids(fasta):
     return genes
 
 
+def _bind_reference(args):
+    """Select the native SBML at the same time as the AGD snapshot."""
+    name = args.reference_model
+    if args.from_search:
+        if args.target_fasta:
+            raise ValueError("--from-search uses the normalized FASTA from the search")
+        manifest = json.loads((args.from_search / "plmsearch_parameters.json").read_text(),
+                              object_pairs_hook=_checked_object)
+        name = manifest.get("reference")
+        if not name or manifest.get("status") != "completed":
+            raise ValueError("Missing reference or unfinished homolog search")
+        args.target_fasta = args.from_search / f"{args.from_search.name}.fasta"
+    if not name:
+        raise ValueError("A model input requires its --reference-model")
+    ref = load_reference(args.resource_root, args.db.resolve(), name)
+    if args.reference_model and args.reference_model not in (ref.name, ref.namespace):
+        raise ValueError("Reference override conflicts with homolog search")
+    if args.template and _digest(args.template) != ref.sha256:
+        raise ValueError("Template does not match the selected AGD version")
+    return ref
+
+
+def _verify_existing(path, ref, hashes):
+    """An earlier AGD export must carry the same model and resource digests."""
+    if hashes["model"] == ref.sha256:
+        if "target_fasta" in hashes:
+            raise ValueError("Cannot attach target genes to the native template; use --from-search")
+        return
+    audit = path.parent / "audit.json"
+    if audit.is_file():
+        previous = json.loads(audit.read_text(), object_pairs_hook=_checked_object)
+        inputs = previous.get("input_sha256", {})
+        if (previous.get("status") == "committed" and previous.get("model_sha256") == hashes["model"]
+                and previous.get("reference_model") == ref.namespace
+                and inputs.get("template") == ref.sha256 and inputs.get("db") == ref.db_sha256):
+            if "target_fasta" in inputs:
+                if hashes.get("target_fasta", inputs["target_fasta"]) != inputs["target_fasta"]:
+                    raise ValueError("The previous model belongs to a different target FASTA")
+                hashes["target_fasta"] = inputs["target_fasta"]
+            elif "target_fasta" in hashes:
+                raise ValueError("No target provenance on prior model; use --from-search")
+            return
+    raise ValueError("Unverified model/template combination; use --from-search to regenerate the draft")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, required=True)
-    parser.add_argument("--model", type=Path, required=True, help="Input COBRA JSON or SBML")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--model", type=Path, help="Native SBML or verified export with its audit.json")
+    source.add_argument("--from-search", type=Path,
+                        help="Completed PLM directory: reuse search and rebuild only the reference-dependent draft")
+    parser.add_argument("--resource-root", type=Path, default=Path(__file__).resolve().parents[1],
+                        help="Root with the reference SBML and reference protein assets")
     parser.add_argument("--decisions", type=Path, required=True, help="JSON array of resolved assignments")
-    parser.add_argument("--reference-model", help="AGD reference namespace, when known")
-    parser.add_argument("--template", type=Path, help="Reference model for missing linked reactions")
+    parser.add_argument("--reference-model", help="Required for --model; inferred from --from-search")
+    parser.add_argument("--template", type=Path, help="Optional assertion of native template identity")
     parser.add_argument("--target-fasta", type=Path, help="Normalized target FASTA; required for GPRs")
     parser.add_argument("--output-dir", type=Path, required=True, help="A new directory")
     parser.add_argument("--dry-run", action="store_true", help="Audit the entire batch without exporting")
@@ -169,10 +220,20 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.output_dir.exists():
         parser.error("Output directory already exists")
-    hashes = {k: _digest(getattr(args, k)) for k in ("db", "model", "decisions")}
+    if args.from_search and args.output_dir.resolve().is_relative_to(args.from_search.resolve()):
+        parser.error("Keep AGD results outside the preserved PLM search")
+    try:
+        ref = _bind_reference(args)
+        hashes = dict(db=ref.db_sha256, template=ref.sha256, decisions=_digest(args.decisions))
+        if args.target_fasta:
+            hashes["target_fasta"] = _digest(args.target_fasta)
+        if args.model:
+            hashes["model"] = _digest(args.model)
+            _verify_existing(args.model, ref, hashes)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
     target_genes = None
     if args.target_fasta:
-        hashes["target_fasta"] = _digest(args.target_fasta)
         target_genes = _target_ids(args.target_fasta)
     decisions = json.loads(args.decisions.read_text(encoding="utf-8"), object_pairs_hook=_checked_object)
     select_solver(args.solver)
@@ -181,17 +242,27 @@ def main(argv=None):
         reader = load_json_model if path.suffix.lower() == ".json" else read_sbml_model
         return reader(str(path))
 
-    model = read_model(args.model)
-    template = None
-    if args.template:
-        hashes["template"] = _digest(args.template)
-        template = read_model(args.template)
-    with AGDReactionDatabase(args.db) as db:
-        changed, rows = apply_batch(model, db, decisions, reference_model=args.reference_model,
+    draft = None
+    if args.from_search:
+        from .agd_draft import build_draft
+        with tempfile.TemporaryDirectory(prefix="alphagem-agd-") as stage:
+            model, draft = build_draft(ref, args.from_search, args.resource_root, Path(stage))
+        if draft["target_sha256"] != hashes["target_fasta"]:
+            parser.error("Target FASTA changed during draft construction")
+        lost = draft["targets_requiring_reannotation"]
+        if lost:
+            parser.error(f"Cannot reuse direct annotations: {len(lost)} targets lost their last "
+                         f"reference locus. This incremental path cannot handle that change: {lost}")
+    else:
+        model = read_model(args.model)
+    template = model if hashes.get("model") == ref.sha256 else read_sbml_model(str(ref.path))
+    with AGDReactionDatabase(ref.db_path) as db:
+        changed, rows = apply_batch(model, db, decisions, reference_model=ref.namespace,
                                     reference_template=template, target_genes=target_genes)
     failed = any(row["status"] == "conflict" for row in rows)
     status = "rejected" if failed else ("checked" if args.dry_run else "committed")
-    report = dict(status=status, input_sha256=hashes, reference_model=args.reference_model, rows=rows)
+    report = dict(status=status, input_sha256=hashes, reference_model=ref.namespace,
+                  reference_name=ref.name, template_path=str(ref.path), rows=rows, draft=draft)
     args.output_dir.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output_dir.parent) as temp:
         staged = Path(temp) / "result"

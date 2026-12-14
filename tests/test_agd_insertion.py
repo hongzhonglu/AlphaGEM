@@ -148,3 +148,26 @@ def test_target_genes_do_not_default_to_inherited_model_ids(model, db):
     model.reactions.prior.gene_reaction_rule = "g1 and g2"
     _, report = apply_batch(model, db, [DECISION])
     assert report[0]["reason"] == "target_gene_index_required"
+
+
+@pytest.mark.parametrize("orientation", [1, -1])
+def test_presence_query_protects_native_irreversibility(model, db, monkeypatch, orientation):
+    existing, _ = apply_batch(model, db, [DECISION], target_genes=GENES)
+    rid = "AGDr_001_c"
+    current = existing.reactions.get_by_id(rid)
+    current *= orientation
+    current.bounds = (0, 3)
+    template = existing.copy()
+    monkeypatch.setattr(db, "_linked_reactions",
+                        lambda name, key, model: [model.reactions.get_by_id(rid)])
+    before = model_to_dict(existing)
+    def check(**kw):
+        return db.prepare_for_model(RID, existing, {0: "c"}, reference_template=template, **kw)
+
+    assert check().status == "reuse"
+    assert check(bounds=[-1, 1]).status == "conflict"
+    assert model_to_dict(existing) == before
+    current.bounds = (0, 1)
+    assert check().status == "conflict"
+    current.bounds = template.reactions.get_by_id(rid).bounds = (0, 0)
+    assert check().status == "conflict"

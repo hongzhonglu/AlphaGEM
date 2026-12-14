@@ -396,7 +396,32 @@ class AGDReactionDatabase:
             coefficients[m] = float(term["coefficient"])
 
         prepared.add_metabolites(coefficients)
-        match = _MappedIdentityIndex(model).match(prepared)
+        index = _MappedIdentityIndex(model)
+        match = index.match(prepared)
+        # A presence query does not request that the target acquire every
+        # catalogue direction. Narrow only the temporary probe to the signed
+        # direction already active in the unique, linked native instance.
+        # Never do this for a donor, explicit bounds, or a closed reaction.
+        if (bounds is None and not gpr and reference_template is not None
+                and len(linked) == 1 and match.existing_ids == linked_ids
+                and match.reason == "equivalent_stoichiometry_direction_conflict"
+                and prepared.lower_bound < 0 < prepared.upper_bound
+                and linked[0].id in reference_template.reactions):
+            existing = linked[0]
+            native = reference_template.reactions.get_by_id(existing.id)
+            def equation(r):
+                return {(m.id, m.compartment): c for m, c in r.metabolites.items()}
+
+            if (equation(existing) == equation(native) and existing.bounds == native.bounds
+                    and (existing.lower_bound == 0 < existing.upper_bound
+                         or existing.lower_bound < 0 == existing.upper_bound)):
+                pivot, coefficient = next(iter(coefficients.items()))
+                sign = coefficient * existing.get_coefficient(pivot.id)
+                if (sign > 0) == (existing.upper_bound > 0):
+                    prepared.lower_bound = 0
+                else:
+                    prepared.upper_bound = 0
+                match = index.match(prepared)
         if rid in model.reactions and (match.reaction is None or match.reaction.id != rid):
             return PreparedReaction("conflict", reason=f"occupied_reaction_id:{rid}",
                                     existing_ids=match.existing_ids)

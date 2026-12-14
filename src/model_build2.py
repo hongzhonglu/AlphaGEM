@@ -1,3 +1,4 @@
+from pathlib import Path
 from src.gpr_transfer import has_gene_token, replace_gene_token
 import cobra
 import pandas as pd
@@ -35,16 +36,17 @@ def get_complex(leftreactions,homodict):
         complexdict[reaction.id]=[gpr.replace('(','').replace(')','') for gpr in gprori.split(' or ')]
     return complexdict
 
-def modelbuild(refmodel,name,mincomp=0.8):
+def modelbuild(refmodel, name, mincomp=0.8, *, work_dir=None):
+    work_dir = Path(work_dir) if work_dir is not None else Path("working") / name
     tarname = name
-    tarmod = cobra.io.load_yaml_model(f'working/{name}/model1{name}.yml')
+    tarmod = cobra.io.load_yaml_model(work_dir / f'model1{name}.yml')
     print('imported target model')
     # if refmodel=='yeast-GEM.xml' or refmodel=='Sco-GEM.xml' or refmodel=='Human-GEM.xml' or refmodel=='iSynCJ816.xml' or refmodel=='universal-GEM.xml':
-    ymod = cobra.io.read_sbml_model(f'models/{refmodel}')
+    ymod = cobra.io.read_sbml_model(str(Path('models') / refmodel))
     # if refmodel=='iML1515.json':
     #     ymod=cobra.io.load_json_model(f'models/{refmodel}')
     tarmodel = cobra.Model(f'{name}-GEM')
-    homos = pd.read_excel(f'working/{name}/matrix_homolog{name}.xlsx')
+    homos = pd.read_excel(work_dir / f'matrix_homolog{name}.xlsx')
     addedreactions=[reaction.id for reaction in tarmod.reactions]
     leftreactions=[]
     complexdict={}
@@ -87,4 +89,4 @@ def modelbuild(refmodel,name,mincomp=0.8):
     tarmodel.add_reactions(toaddreactions)
     tarmodel.objective=ymod.objective
     fba = tarmodel.optimize()
-    cobra.io.save_yaml_model(tarmodel, f'working/{tarname}/model2{tarname}.yml')
+    cobra.io.save_yaml_model(tarmodel, work_dir / f'model2{tarname}.yml')
