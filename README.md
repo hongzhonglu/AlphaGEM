@@ -180,15 +180,21 @@ Usage:
 
  ## Parameters: #
   - **--solver**: `auto` (default), `gurobi`, or `copt`.
-  - **--annotation-backend**: `legacy` (default) or `database` (experimental).
-    AGD v2.7 is a separate [incremental writer](docs/agd-insertion.md). Use
-    `--from-search` there to reuse the PLM results and rebuild the draft with
-    the matched native SBML. The `database` backend does not select AGD.
+  - **--annotation-backend**: `legacy` (default), `database` (experimental),
+    or [`agd` (incremental)](docs/agd-insertion.md). Run
+    `python AlphaGEM.py --annotation-backend agd --help` for its options.
+    Use `--from-search` to reuse a completed search with the matched native
+    SBML, or `--model` to reuse a verified draft. Use `--decisions` for
+    resolved assignments or `--migrate-legacy` with `--legacy-sha256` to
+    check an archived target. Optional `--restore-delta` restores verified
+    historical gapfill additions and checks both JSON and SBML exports.
+    This mode requires existing evidence; it does not run a new FASTA or
+    EZSpecificity prediction. The `database` backend does not select AGD.
     See [AGD structure index and EZSpecificity](docs/agd-specificity.md)
     for the separate read-only EC lookup, public inference check and
     archived target coverage diagnostic.
   - **--ensemble-threshold**: Minimum combined evidence score (default `0.4`, range 0–0.8).
-  - **--annotation-db**, **--specificity-scores**: Experimental SQLite database and matching score JSON.
+  - **--annotation-db**: SQLite database for the selected backend. **--specificity-scores**: score JSON for the experimental `database` backend only.
   - **--specificity-threshold**, **--specificity-margin**: Experimental pair score and ranking margin (defaults `0.8` and `0.1`, not calibrated probabilities).
   - **--mode**: Workflow mode. Default: `structure_alignment`. Choices: `structure_alignment`, `plmsearch`
   - **--plm-threshold**, **--plm-score**: PLMSearch homolog score, fraction from 0 to 1. Default: `0.8`.

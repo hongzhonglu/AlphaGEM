@@ -1,12 +1,76 @@
 # Apply resolved AGD assignments to one model
 
-Run `python -m src.agd_insertion` in the AlphaGEM environment to use the
-AGD v2.7 database and its native reference as one versioned pair. This
-step does not rerun homology, infer protein functions or gapfill. The result
-is an intermediate model, not a complete reconstruction.
-The default legacy CLI and experimental `database` backend are unchanged.
+Use `python AlphaGEM.py --annotation-backend agd` or the equivalent
+`python -m src.agd_insertion` in the AlphaGEM environment. Both select
+AGD v2.7 and its native reference as one versioned pair. This incremental
+step accepts either resolved decisions or a matching target archive. It
+does not rerun homology, infer new protein functions, run EZSpecificity or
+solve a new gapfill problem. The default CLI remains `legacy`.
 The AGD master is an external read-only resource. Never substitute an EC,
 a database cross-reference or a catalogue side label for a resolved assignment.
+
+## Migrate a target archive
+
+Example for a checkout containing the 1.0 archive and a verified AGD
+draft. Set `draft` to the prior native draft with its sibling `audit.json`
+and supply the expected final 1.0 JSON digest from the frozen model index.
+The output directory must not exist.
+
+```bash
+draft=outputs/v2-start-20261214/agd-reference-switch/cli-pichi/model.json
+archive=working/pichi_plm_copt_20261206
+conda run -n AlphaGEM python AlphaGEM.py --annotation-backend agd \
+  --annotation-db var/reaction-integration/full/alphagem-agd-id-v2.7/alphagem_master.sqlite \
+  --resource-root . --model "$draft" --reference-model yeast \
+  --migrate-legacy "$archive" \
+  --legacy-sha256 61c4e7e43b170adb1aefd8fbbe5268b933ceb16f1d3b5538e5a1a87e729094fd \
+  --restore-delta --solver copt --output-dir outputs/pichi-agd-replay
+```
+
+If no draft exists, replace `--model "$draft" --reference-model yeast`
+with `--from-search "$archive"`. The archive directory name supplies the
+target name. Keep its normalized FASTA, PLM manifest, homolog matrix,
+`<name>gpr_score.xlsx`, `<name>legacy_insertion_audit.json`, and
+`<name>-GEM.json` together. The optional delta also requires
+`<name>-GEM_withgaps.yml`. The frozen Rhea 143 equation ledger is
+`var/reaction-integration/full/rhea-audit/rhea_full_audit.jsonl` under
+the resource root. Its checksum and that of the bundled yeast identity
+table are pinned in source. To reproduce the table, see the generator
+and source checksums in [agd_native_identity.py](../src/agd_native_identity.py).
+
+1. Verify the draft, its target and its native reference. Match the
+   archive ledger line by line to the GPR table and original final model.
+   This migration supports historical cytosolic assignments only.
+2. Normalize Rhea directional IDs, then compare the signed equation
+   against the AGD representative structures, composition and charge.
+   A family, closed reaction or EC alone cannot supply a column.
+   For native yeast, verify scoped structure links using ChEBI or MNX
+   and the unchanged template site. A reference-derived historical
+   column can use a unique signed native equation only after matching
+   all participants, cross-references, coefficients and limits. Such
+   a match never creates a global metabolite alias.
+3. If the AGD column is `k` times the old one, divide both old bounds by
+   `k` and sort them. An existing instance must retain its logical GPR and
+   exact interval in its own units. A newly migrated reaction uses the
+   archived target rule, never a template rule or a proposal substituted
+   for an old model assignment.
+4. Each row is migrated, reused or rejected with a reason. Rejections
+   leave the model untouched for that row. Missing prerequisites, changes
+   to the preserved input, interacting assignments or a batch with no
+   successful decisions prevent publication of a model. The default
+   output here is intermediate JSON plus an audit.
+5. With `--restore-delta`, compare the archived pre-gapfill and final
+   models and require a purely additive reaction change. Restore only
+   unique native equations with matching sites, annotations and bounds.
+   A rule containing donor genes stays in the audit; never remove an AND
+   subunit and assert the remainder. The audit records inherited balance
+   residuals, if any. Require a finite optimal objective above 1e-6 and
+   verify both JSON and SBML on read-back, including all coefficients,
+   bounds, GPRs, charges and the objective. The restored model ID uses
+   SBML-safe characters in both formats. Successful export establishes
+   file integrity and feasibility, not biological accuracy or coverage.
+
+## Write a batch of resolved assignments
 
 For a target, start with a completed PLM search and resolved AGD assignments.
 The reference name comes from the search manifest. Only the two template-dependent
@@ -56,7 +120,8 @@ conda run -n AlphaGEM python -m src.agd_insertion \
 - Supply `--reference-model` with `--model`. The optional `--template` is a
   consistency assertion, not an override. Only a verified whole equation can anchor
   the corresponding target metabolite IDs. Target sites, composition and
-  identifiers are checked; no template gene or bound is copied.
+  identifiers are checked; a native interval constrains the request in
+  AGD units. No template gene is copied.
 - A reuse needs an explicit assignment of every AGD position to an existing
   model site, plus an evidence ID. Even with an identical equation, an
   incompatible GPR is a conflict. An existing GPR, flux interval, objective
