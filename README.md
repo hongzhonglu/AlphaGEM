@@ -191,8 +191,11 @@ Usage:
     This mode requires existing evidence; it does not run a new FASTA or
     EZSpecificity prediction. The `database` backend does not select AGD.
     See [AGD structure index and EZSpecificity](docs/agd-specificity.md)
-    for the separate read-only EC lookup, public inference check and
-    archived target coverage diagnostic.
+    for direct and inherited EC lookup, the public inference check and
+    archived target coverage diagnostic. The optional concrete reaction
+    index keeps the native links intact. Use `python -m src.agd_ec_index
+    lookup --index working/ec.sqlite --ec 3.1.1.5` to retrieve specific
+    equations, optionally restricted by `--parent-rhea 15177`.
   - **--ensemble-threshold**: Minimum combined evidence score (default `0.4`, range 0–0.8).
   - **--annotation-db**: SQLite database for the selected backend. **--specificity-scores**: score JSON for the experimental `database` backend only.
   - **--specificity-threshold**, **--specificity-margin**: Experimental pair score and ranking margin (defaults `0.8` and `0.1`, not calibrated probabilities).
