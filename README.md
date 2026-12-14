@@ -184,6 +184,9 @@ Usage:
     AGD v2.7 is a separate [incremental writer](docs/agd-insertion.md). Use
     `--from-search` there to reuse the PLM results and rebuild the draft with
     the matched native SBML. The `database` backend does not select AGD.
+    See [AGD structure index and EZSpecificity](docs/agd-specificity.md)
+    for the separate read-only EC lookup, public inference check and
+    archived target coverage diagnostic.
   - **--ensemble-threshold**: Minimum combined evidence score (default `0.4`, range 0–0.8).
   - **--annotation-db**, **--specificity-scores**: Experimental SQLite database and matching score JSON.
   - **--specificity-threshold**, **--specificity-margin**: Experimental pair score and ranking margin (defaults `0.8` and `0.1`, not calibrated probabilities).
