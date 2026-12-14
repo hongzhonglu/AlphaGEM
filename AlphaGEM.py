@@ -10,29 +10,6 @@ import argparse
 import warnings
 import time
 import os
-import fasta_handle
-import plmsearch_embedding
-import plmsearch
-import ss_predict_choose
-import mkdir
-import cov_filter
-import orthofinder_datahandle
-import US_align_knock1
-import US_align_choose
-import foldseek_knock1
-import foldseek_choose
-import foldseek_choose2
-import foldseekcluster
-import homolog_concat2
-import filter_by_prottrans
-import model_build1
-import model_build2
-import use_clean
-import use_eggnog
-import use_rhea
-import gapfilling
-import use_deepectransformer
-import generate_list
 from src.annotation_pipeline import (
     add_pipeline_arguments,
     prepare_empty_nonhomolog_inputs,
@@ -51,7 +28,20 @@ path_reference_structure=''
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Process some integers.')
+    # Route before importing search/structure code. The incremental backend
+    # has a different input contract; reject irrelevant FASTA/legacy flags.
+    router = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    router.add_argument("--annotation-backend", action="append")
+    selected, _ = router.parse_known_args()
+    if len(selected.annotation_backend or []) > 1:
+        router.error("Specify --annotation-backend only once")
+    if selected.annotation_backend == ["agd"]:
+        from src.agd_insertion import main as agd_main
+        raise SystemExit(agd_main(as_backend=True))
+
+    parser = argparse.ArgumentParser(description="Reconstruct a metabolic model with AlphaGEM.",
+                                     allow_abbrev=False,
+                                     epilog="Use --annotation-backend agd --help for AGD migration and insertion.")
     parser.add_argument('--mode',type=str,default='structure_alignment',choices=['structure_alignment','plmsearch'])
     parser.add_argument('--refname', default='yeast',type=str, help='reference name',choices=['yeast','human','ecoli','strco','synechocystis'])
     parser.add_argument('--name', type=str, help='target GEMs name')
@@ -77,7 +67,7 @@ def main():
                         help='memory limit in GB: Gurobi SoftMemLimit / COPT MemLimit; default: 8')
     parser.add_argument('--gapfill-mip-gap', type=nonnegative_number, default=0.01,
                         help='accepted relative MIP gap for gapfilling; default: 0.01')
-    add_pipeline_arguments(parser)
+    add_pipeline_arguments(parser, include_agd=True)
     add_solver_arguments(parser)
     add_plmsearch_arguments(parser)
     args = parser.parse_args()
@@ -95,6 +85,26 @@ def main():
         select_solver(args.solver)
     except (RuntimeError, ValueError) as error:
         parser.error(str(error))
+    import fasta_handle
+    import plmsearch_embedding
+    import orthofinder_datahandle
+    import US_align_knock1
+    import US_align_choose
+    import foldseek_knock1
+    import foldseek_choose
+    import foldseek_choose2
+    import foldseekcluster
+    import homolog_concat2
+    import filter_by_prottrans
+    import model_build1
+    import model_build2
+    import use_clean
+    import use_eggnog
+    import use_rhea
+    import gapfilling
+    import use_deepectransformer
+    import generate_list
+
     refname=args.refname
     if refname=='':
         print('please specify a reference name, we chosed yeast as default')

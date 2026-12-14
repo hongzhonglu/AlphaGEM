@@ -214,7 +214,7 @@ assert blocked.isdisjoint(sys.modules)
     completed = subprocess.run([sys.executable, "-c", script, entrypoint], cwd=REPOSITORY_ROOT,
                                capture_output=True, text=True, timeout=60)
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert "--annotation-backend {legacy,database}" in completed.stdout
+    assert "--annotation-backend {legacy,database,agd}" in completed.stdout
     assert "(default: legacy)" in " ".join(completed.stdout.split())
 
 

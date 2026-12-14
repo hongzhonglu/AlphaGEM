@@ -7,8 +7,8 @@ import cobra
 from cobra.io import model_to_dict
 import pytest
 
-from src.agd_insertion import apply_batch
-from src.agd_reaction_database import AGDReactionDatabase
+from src.agd_insertion import apply_batch, _verify_migration_draft
+from src.agd_reaction_database import AGDReactionDatabase, _metabolite_prototype, _possible_overlap
 
 
 RID = "AGDr_001"
@@ -171,3 +171,47 @@ def test_presence_query_protects_native_irreversibility(model, db, monkeypatch, 
     assert check().status == "conflict"
     current.bounds = template.reactions.get_by_id(rid).bounds = (0, 0)
     assert check().status == "conflict"
+
+
+def test_sqlite_charge_survives_sbml_export(model, db, tmp_path):
+    data = dict(db.get_metabolite("AGDm_002"), charge=-1.0, formula="C2H5O")
+    node = _metabolite_prototype(data, "c")
+    model.reactions.prior.add_metabolites({node: 1})
+    path = str(tmp_path / "model.xml")
+    cobra.io.write_sbml_model(model, path)
+    restored = cobra.io.read_sbml_model(path)
+    assert restored.metabolites.get_by_id(node.id).charge == -1
+    with pytest.raises(ValueError, match="Nonintegral"):
+        _metabolite_prototype(dict(data, charge=0.5), "c")
+
+
+@pytest.mark.parametrize("other_formula,other_smiles,expected", [
+    ("C2H6O", "COC", None),
+    ("C2H6O", None, "alternative"),
+    ("H2O", "O", None),
+    ("C2H6O", "CCO", "alternative"),
+])
+def test_overlap_requires_more_than_a_shared_ion(model, other_formula, other_smiles, expected):
+    shared = cobra.Metabolite("ion", formula="H", charge=1, compartment="c")
+    left = model.metabolites[0]
+    left.annotation["smiles"] = "CCO"
+    right = cobra.Metabolite("other", formula=other_formula, charge=0, compartment="c")
+    if other_smiles:
+        right.annotation["smiles"] = other_smiles
+    existing, probe = cobra.Reaction("alternative"), cobra.Reaction("probe")
+    existing.add_metabolites({right: -1, shared: 1})
+    model.add_reactions([existing])
+    probe.add_metabolites({left: -1, shared: 1})
+    assert _possible_overlap(probe, model) == expected
+
+
+def test_migration_draft_must_be_bound_to_target_and_original_objective(model):
+    model.reactions.prior.gene_reaction_rule = "g1"
+    draft = dict(name=model.id, reactions=1, metabolites=1, genes=1,
+                 objective={"prior": 1}, objective_direction="max")
+    _verify_migration_draft(model, draft, GENES)
+    with pytest.raises(ValueError, match="unmodified native draft"):
+        _verify_migration_draft(model, draft, {"foreign"})
+    model.objective_direction = "min"
+    with pytest.raises(ValueError, match="unmodified native draft"):
+        _verify_migration_draft(model, draft, GENES)
