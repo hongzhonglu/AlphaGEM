@@ -13,6 +13,7 @@ import sqlite3
 from cobra import Metabolite, Reaction
 from rdkit import Chem, rdBase
 
+from .agd_native_identity import native_graph, resolve_native_identity
 from .reaction_identity import ReactionIdentityIndex, composition_key, structure_conflict
 
 
@@ -45,8 +46,15 @@ def _accessions(annotation, key):
 
 def _metabolite_prototype(source, site):
     mid = source["id"]
+    # SQLite exposes REAL charges as floats. SBML FBC only accepts integers;
+    # COBRA otherwise drops even a charge such as -1.0 during serialization.
+    charge = source["charge"]
+    if charge is not None:
+        if type(charge) not in (int, float) or not math.isfinite(charge) or int(charge) != charge:
+            raise ValueError(f"Nonintegral AGD charge: {mid}")
+        charge = int(charge)
     node = Metabolite(model_id(mid, (site,)), formula=source["formula"], name=source["name"],
-                      charge=source["charge"], compartment=site)
+                      charge=charge, compartment=site)
     provenance = source["annotations"]
     native = provenance["source_members"][provenance["representative_legacy_id"]]["cross_references"]
     node.annotation = cobra_annotations("metabolite", provenance, native)
@@ -76,20 +84,91 @@ def cobra_annotations(kind, metadata, original=None):
     }
 
 
-def _possible_overlap(reaction, model):
-    """Formula/site agreement may block a duplicate; it never proves identity."""
-    sites = sorted(m.compartment for m in reaction.metabolites)
-    key = Counter((m.compartment, composition_key(m)) for m in reaction.metabolites)
-    incoming_ids = {m.id for m in reaction.metabolites}
+def _native_interval(record, donor, scoped, role_to_site):
+    """Convert the donor limits into AGD units using the signed whole column."""
+    terms = {(t["metabolite_id"], role_to_site[t["role"]]): t["coefficient"]
+             for t in record["terms"]}
+    if not scoped or len(donor.metabolites) != len(terms):
+        return None
+    ratios = set()
+    for node, coefficient in donor.metabolites.items():
+        key = (scoped.get(node.id), node.compartment)
+        if not coefficient or key not in terms:
+            return None
+        ratios.add(terms.pop(key) / Fraction(str(coefficient)))
+    if terms or len(ratios) != 1 or 0 in ratios:
+        return None
+    # S_agd = scale * S_donor, so v_agd = v_donor / scale.
+    scale = ratios.pop()
+    if not all(math.isfinite(b) for b in donor.bounds):
+        return None
+    lo, hi = sorted(Fraction(str(b)) / scale for b in donor.bounds)
+    lo, hi = max(lo, Fraction(str(record["lower_bound"]))), min(hi, Fraction(str(record["upper_bound"])))
+    return (float(lo), float(hi)) if lo <= 0 <= hi and lo < hi else None
+
+
+def _single_graph(node):
+    values = node.annotation.get("smiles") or ()
+    values = [values] if isinstance(values, str) else values
+    graphs = {_graph(s) for s in values if isinstance(s, str)}
+    return graphs.pop() if len(graphs) == 1 else None
+
+
+def _graph_keys(node, namespace):
+    """Compare connectivity, then stereochemistry when fully specified."""
+    graph = _single_graph(node)
+    if not graph and namespace:
+        graph = native_graph(namespace, node)
+    if graph:
+        with rdBase.BlockLogs():
+            mol = Chem.MolFromSmiles(graph)
+        if mol and all(atom.GetAtomicNum() for atom in mol.GetAtoms()):
+            complete = all(t.specified == Chem.StereoSpecified.Specified for t in Chem.FindPotentialStereo(mol))
+            return Chem.MolToSmiles(mol, isomericSmiles=False), graph if complete else None
+    return None, None
+
+
+def _distinct_graphs(left, right, namespace):
+    def inventory(terms):
+        return [(m.compartment, composition_key(m), _graph_keys(m, namespace)) for m in terms]
+
+    incoming, prior = inventory(left), inventory(right)
+    for level in (0, 1):
+        a = Counter((site, key, graphs[level]) for site, key, graphs in incoming)
+        b = Counter((site, key, graphs[level]) for site, key, graphs in prior)
+        needed = Counter()
+        for (site, formula, graph), count in (a - b).items():
+            if graph is not None:
+                needed[site, formula, None] += count
+        if not needed <= b:
+            return True
+    return False
+
+
+def _possible_overlap(reaction, model, namespace=None):
+    """Block unresolved equation aliases, not merely a shared ion or formula."""
+    terms = list(reaction.metabolites)
+    sites = Counter(m.compartment for m in terms)
+    key = Counter((m.compartment, composition_key(m)) for m in terms)
+    incoming_ids = {m.id for m in terms}
     for existing in model.reactions:
-        if len(existing.metabolites) != len(sites):
+        if len(existing.metabolites) != len(terms):
             continue
-        if sorted(m.compartment for m in existing.metabolites) != sites:
+        if Counter(m.compartment for m in existing.metabolites) != sites:
             continue
         prior = [(m.compartment, composition_key(m)) for m in existing.metabolites]
         known = Counter((site, c) for site, c in prior if c is not None)
-        if known == key or (known <= key and incoming_ids.intersection(m.id for m in existing.metabolites)):
-            return existing.id
+        if known != key and not (known <= key and incoming_ids.intersection(m.id for m in existing.metabolites)):
+            continue
+        # Symbolic or incomplete formulae do not erase an observed charge.
+        charges = Counter((m.compartment, m.charge) for m in existing.metabolites if m.charge is not None)
+        if not charges <= Counter((m.compartment, m.charge) for m in terms):
+            continue
+        # Compare multiplicities in each formula/site bin. An unknown graph
+        # can still cover one unmatched occurrence, never several at once.
+        if known == key and _distinct_graphs(terms, existing.metabolites, namespace):
+            continue
+        return existing.id
     return None
 
 
@@ -106,6 +185,7 @@ class PreparedReaction:
     reaction: object = None
     reason: str = ""
     existing_ids: tuple = ()
+    requested_in_existing_units: tuple = ()
 
 
 class AGDReactionDatabase:
@@ -294,6 +374,8 @@ class AGDReactionDatabase:
         record = self.get_reaction(reaction_id)
         if record["annotations"].get("annotation_only"):
             return PreparedReaction("conflict", reason="reaction_is_for_annotation_only")
+        if record["lower_bound"] == record["upper_bound"] == 0:
+            return PreparedReaction("conflict", reason="closed_catalogue_reaction")
         roles = set(range(record["role_count"]))
         if set(role_to_site) != roles or any(not isinstance(site, str) for site in role_to_site.values()):
             return PreparedReaction("conflict", reason="model_sites_required_for_every_role")
@@ -314,6 +396,19 @@ class AGDReactionDatabase:
         legacy = {alias: mid for mid, m in metadata.items() for alias in m["annotations"]["original_ids"]}
         relevant_ids = {model_id(mid, (site,)): mid for mid, site in term_sites}
         prototypes = {(mid, site): _metabolite_prototype(metadata[mid], site) for mid, site in term_sites}
+        unresolved = ()
+        if reference_model and reference_template is not None:
+            mapped, conflicts = resolve_native_identity(
+                self.db, reference_model, prototypes, nodes, reference_template,
+            )
+            unresolved = tuple(c for c in conflicts if c.startswith("unresolved_native_identity:"))
+            if len(unresolved) != len(conflicts):
+                return PreparedReaction("conflict", reason="native_identity_conflict",
+                                        existing_ids=tuple(conflicts))
+            for key, mid in mapped.items():
+                if references.get(key, mid) != mid:
+                    return PreparedReaction("conflict", reason=f"contradictory_reference_map:{key}")
+                references[key] = mid
         claims_by_node = {}
         by_identity = {}
         for m in nodes.values():
@@ -329,36 +424,64 @@ class AGDReactionDatabase:
         if len(linked) > 1:
             return PreparedReaction("conflict", reason="multiple_curated_model_reactions", existing_ids=linked_ids)
         donor = None
+        restored = {}
         if reference_template is not None and not linked:
             matches = self._linked_reactions(reference_model, reaction_id, reference_template)
             if matches:
                 donor_check = self.prepare_for_model(
                     reaction_id, reference_template, role_to_site,
-                    reference_model=reference_model, bounds=bounds,
+                    reference_model=reference_model, bounds=bounds, reference_template=reference_template,
                 )
                 if donor_check.status != "reuse":
-                    return PreparedReaction("conflict", reason="unverified_template_equation")
+                    if len(matches) == 1 and set(matches[0].compartments) != sites:
+                        return PreparedReaction("conflict", reason="template_site_mismatch",
+                                                existing_ids=(matches[0].id,))
+                    return PreparedReaction("conflict", reason="unverified_template_equation:" + donor_check.reason,
+                                            existing_ids=donor_check.existing_ids)
                 donor = donor_check.reaction
         if linked or donor is not None:
             source = linked[0] if linked else donor
             scoped = self._scoped_participants(source, prototypes, metadata, by_identity)
             if scoped is None:
                 return PreparedReaction("conflict", reason="curated_model_participants_conflict", existing_ids=linked_ids)
+            if donor is not None:
+                interval = _native_interval(record, donor, scoped, role_to_site)
+                if interval is None:
+                    return PreparedReaction("conflict", reason="incompatible_native_interval")
+                if bounds is None:
+                    bounds = interval
             for model_mid, mid in scoped.items():
                 if model_mid not in nodes:
-                    return PreparedReaction("conflict", reason=f"missing_template_participant:{model_mid}")
+                    original = donor.metabolites if donor is not None else {}
+                    absent = next((m for m in original if m.id == model_mid), None)
+                    if absent is None:
+                        return PreparedReaction("conflict", reason=f"missing_template_participant:{model_mid}")
+                    key = (mid, absent.compartment)
+                    prototype = prototypes[key]
+                    graph = native_graph(reference_model, absent)
+                    if (not graph or graph != _single_graph(prototype)
+                            or by_identity.get(key) or prototype.id in nodes):
+                        return PreparedReaction("conflict", reason=f"missing_template_participant:{model_mid}")
+                    # Restore the verified native ID so a later template
+                    # import cannot create a second node for this participant.
+                    restored[key] = absent.copy()
+                    restored[key].annotation["alphagem.compound"] = mid
+                    continue
                 node = nodes[model_mid]
-                if donor is not None:
+                if reference_template is not None and model_mid in reference_template.metabolites:
                     # A reference accession alone is not evidence in the target.
                     original = reference_template.metabolites.get_by_id(model_mid)
                     if (node.compartment != original.compartment
                             or composition_key(node) != composition_key(original)
                             or _contradictory_structures(node, original)
-                            or not any(
+                            or any(_accessions(node.annotation, key) != _accessions(original.annotation, key)
+                                   for key in ("chebi", "bigg.metabolite", "metanetx.chemical",
+                                               "kegg.compound", "inchi", "inchikey", "smiles"))
+                            or (donor is not None and not any(
                                 _accessions(node.annotation, key) & _accessions(original.annotation, key)
                                 & _accessions(metadata[mid]["annotations"]["cross_references"], key)
                                 for key in ("chebi", "bigg.metabolite")
-                            )):
+                            ))):
                         return PreparedReaction("conflict", reason=f"template_participant_mismatch:{model_mid}")
                 items = by_identity.setdefault((mid, node.compartment), [])
                 if all(existing.id != model_mid for existing, _ in items):
@@ -376,7 +499,7 @@ class AGDReactionDatabase:
         prepared.gene_reaction_rule = gpr
         coefficients = {}
         for term, (mid, site) in zip(record["terms"], term_sites):
-            m = prototypes[(mid, site)]
+            m = restored.get((mid, site), prototypes[(mid, site)])
             expected = m.id
             entries = by_identity.get((mid, site), [])
             if expected in nodes and all(option.id != expected for option, _ in entries):
@@ -438,16 +561,19 @@ class AGDReactionDatabase:
                 if low < match.reaction.lower_bound or high > match.reaction.upper_bound:
                     return PreparedReaction("conflict", reason="requested_bounds_widen_existing",
                                             existing_ids=match.existing_ids)
-            return PreparedReaction("reuse", match.reaction, match.reason, match.existing_ids)
+            return PreparedReaction("reuse", match.reaction, match.reason, match.existing_ids,
+                                    (low, high) if bounds is not None else ())
         if match.status != "none":
             return PreparedReaction("conflict", reason=match.reason, existing_ids=match.existing_ids)
+        if unresolved and donor is None:
+            return PreparedReaction("conflict", reason=unresolved[0], existing_ids=unresolved)
         if prepared.check_mass_balance():
             return PreparedReaction("conflict", reason="element_or_charge_imbalance")
         if not prepared.reactants or not prepared.products or prepared.boundary:
             return PreparedReaction("conflict", reason="not_an_internal_reaction")
         # An exact match was already checked above. Different node IDs can
         # hide an existing equation, even when no new participant is linked.
-        other = _possible_overlap(prepared, model)
+        other = _possible_overlap(prepared, model, reference_model if reference_template is not None else None)
         if other is not None:
             return PreparedReaction("conflict", reason=f"unresolved_equation_overlap:{other}",
                                     existing_ids=(other,))
