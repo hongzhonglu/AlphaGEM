@@ -128,18 +128,26 @@ def _work_inputs(work):
 
 def target_check(db, directory, work):
     """Audit archived EC calls against available complex metadata, not reaction roles."""
+    from .agd_ec_index import is_extended, lookup, verify
+
+    extended = is_extended(db)
+    if extended:
+        verify(db)
     hashes, sequences, groups = _work_inputs(work)
     features = defaultdict(list)
     for sequence, graph, _, row in _features(directory, split="datas.csv"):
         features[sequence, graph].append(row)
     feature_sequences = {s for s, _ in features}
-    by_ec = {}
+    by_ec, matches = {}, {}
     records, pairs = [], set()
     for (gene, ec), sources in sorted(groups.items()):
         if ec not in by_ec:
-            by_ec[ec] = db.execute("""
+            if extended:
+                matches[ec] = {row["reaction_id"]: row for row in lookup(db, ec, terms=False)}
+            table = "ec_specific" if extended else "ec_link"
+            by_ec[ec] = db.execute(f"""
                 SELECT reaction_id, r.status, t.slot, t.metabolite_id, c.smiles, c.status
-                FROM ec_link JOIN catalogue r USING(reaction_id)
+                FROM {table} JOIN catalogue r USING(reaction_id)
                 LEFT JOIN term t USING(reaction_id)
                 LEFT JOIN compound c USING(metabolite_id)
                 WHERE ec=? ORDER BY reaction_id,slot
@@ -147,7 +155,12 @@ def target_check(db, directory, work):
         equations = {}
         matched = set()
         for rid, state, slot, mid, graph, validity in by_ec[ec]:
-            eq = equations.setdefault(rid, dict(scope=state, terms=[]))
+            if rid not in equations:
+                equations[rid] = dict(scope=state, terms=[])
+                if extended:
+                    match = matches[ec][rid]
+                    equations[rid].update(ec_basis=match["basis"], paths=match["paths"])
+            eq = equations[rid]
             if state != "metabolic":
                 continue
             if slot is None:
@@ -168,7 +181,7 @@ def target_check(db, directory, work):
             eq["terms"].append(term)
         states = {eq["scope"] for eq in equations.values()}
         if not states:
-            reason = "no_ec_link"
+            reason = "no_specific_equation" if extended else "no_ec_link"
         elif "metabolic" not in states:
             reason = "no_open_metabolic_equation"
         elif sequences[gene] not in feature_sequences:
@@ -220,7 +233,10 @@ def main():
         if args.mode == "score-public":
             report = public_check(db, args.ez_root, directory)
         else:
+            from .agd_ec_index import _EC_RELEASE, is_extended
             report = target_check(db, directory, args.work_dir.resolve(strict=True))
+            if is_extended(db):
+                report["ec_specific_sha256"] = _EC_RELEASE
     report.update(agd_sha256=_AGD_27, projection_sha256=_INDEX)
     _publish(report, args.output)
     print(json.dumps({key: report[key] for key in ("scope", "status", "counts")}))

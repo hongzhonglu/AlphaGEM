@@ -46,6 +46,56 @@ LEFT JOIN compound c USING(metabolite_id)
 WHERE e.ec = ? ORDER BY e.reaction_id, t.slot;
 ```
 
+## Look up specific reactions by EC
+
+Build the optional extension from the verified structure index. The resource
+root must contain the pinned Rhea 143 `raw/rhea.rdf.gz` and `raw/chebi.owl.gz`
+under `var/reaction-integration/rhea-143/`, and the matching
+`var/reaction-integration/full/rhea-audit/rhea_full_audit.jsonl`.
+All input files are read-only. The output must be a new path.
+
+```bash
+conda run -n AlphaGEM python -m src.agd_ec_index build \
+  --resource-root . \
+  --db var/reaction-integration/full/alphagem-agd-id-v2.7/alphagem_master.sqlite \
+  --index working/agd-ez.sqlite --output working/ec.sqlite
+conda run -n AlphaGEM python -m src.agd_ec_index lookup \
+  --index working/ec.sqlite --ec 3.1.1.5 --parent-rhea 15177
+```
+
+Omit `--parent-rhea` for all 28 eligible reactions for this EC. Supplying
+the parent master restricts the result to four reactions with a verified
+path from 15177. A shared EC alone does not prove that relationship.
+
+The extension keeps `ec_link` (34,675 original pairs) unchanged. The new
+`ec_specific` table contains one row per full EC and eligible reaction.
+Use only open, non-transport metabolic equations with concrete structures,
+unique participant graphs, and exact charge and element balance. The
+`basis` field supplies the primary evidence:
+
+- `agd`: 17,865 existing pairs that passed the same checks.
+- `rhea_subclass`: 618 additional pairs via explicit Rhea parent/child
+  edges. Resolve directions, verify the fixed participants and signed
+  coefficients, and validate the child's complete equation against AGD.
+- `structure_substitution`: 39 additional pairs via a verified example
+  from a generic parent. Require a single variable group on each side,
+  ChEBI subclass support, matching position and stereochemistry, and the
+  same molecular fragment on both sides. Inferred rows cannot seed further
+  inheritance. They are search evidence, not official Rhea annotations.
+
+The `ec_trace` table retains direct-edge decisions and structurally matched
+proposals, including rejections. Only `reason='ok'` supplies lookup paths.
+Conflicting parent ECs, incompatible child ECs and conflicting AGD evidence
+prevent inheritance. A new path never displaces native evidence or adds a
+second vote. The release pins both the original and extended table digests.
+
+Pass `--index working/ec.sqlite` to `audit-target` to use specific equations
+and retain each result's basis and supporting paths. The original index
+selects the historical coverage diagnostic. The public example always
+uses the original EC links to keep the benchmark cohort fixed. Neither
+path predicts target activity, assigns genes, enables closed reactions
+or changes the model.
+
 ## Score the public overlap
 
 ```bash
