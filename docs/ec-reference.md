@@ -35,6 +35,16 @@ on a smaller GPU. Keep the execution mode, token budget and shard size
 unchanged on resume. A single writer lock protects the vector build. Repeat
 the second command to validate every committed shard and resume the rest.
 
+On a snapshot update, pass `--previous-reference /path/to/previous-release`
+to the second command. Supply a separate trusted, completed EC directory
+with its original sources, manifest and vector shards. The builder checks
+the old snapshot against its own digests, re-derives its full-sequence keys
+and verifies the checkpoint, pooling recipe and every shard. Matching vectors
+are reused before looking in `--cache-root`. Each receiving shard records
+the donor release, fingerprint and reuse count. Only missing full sequences
+are embedded. The new source alone supplies accessions, taxa and EC labels.
+Search still accepts only the currently pinned release.
+
 Optional `--cache-root working` is only for **trusted local** AlphaGEM
 embedding caches (legacy Python pickle). Reuse requires matching model,
 layer, truncation, pooling, FASTA and vector file digests and an exact match

@@ -61,7 +61,7 @@ def _json(path, data):
     _write(path, lambda fp: fp.write((json.dumps(data, indent=2, sort_keys=True) + "\n").encode()))
 
 
-def _taxonomy(path):
+def _taxonomy(path, rows, expected_sha):
     digest = sha256()
     taxonomy = {}
     with gzip.open(path, "rb") as fp:
@@ -75,7 +75,7 @@ def _taxonomy(path):
             if accession in taxonomy or not tax_id.isdigit() or not name.strip():
                 raise ValueError(f"Invalid or duplicate taxonomy for {accession}")
             taxonomy[accession] = (tax_id, name)
-    if len(taxonomy) != SOURCE_ROWS or digest.hexdigest() != TAXONOMY_SHA:
+    if len(taxonomy) != rows or digest.hexdigest() != expected_sha:
         raise ValueError("Unexpected or incomplete UniProt taxonomy release")
     return taxonomy
 
@@ -111,31 +111,38 @@ def _identity(manifest):
     return _digest({k: v for k, v in manifest.items() if k not in {"status", "reference_sha256"}})
 
 
+def _verified_snapshot(root, *, archived=False):
+    """Only a vector donor may use the hashes of a different source release."""
+    data = json.loads((root / "manifest.json").read_text())
+    if data.get("status") != "completed":
+        raise ValueError("Incomplete EC reference; resume the build first")
+    if (data.get("schema") != SCHEMA or not data.get("release")
+            or not _compatible(data) or data.get("reference_sha256") != _identity(data)):
+        raise ValueError("EC reference release or fingerprint mismatch")
+    if not archived and (data["release"] != RELEASE or data.get("source_sha256") != SOURCE_SHA
+                         or data.get("taxonomy_sha256") != TAXONOMY_SHA):
+        raise ValueError("EC reference release or fingerprint mismatch")
+    sequences, records, counts = _source(root / "source.tsv.gz", snapshot=data)
+    size = data["shard_size"]
+    if type(size) is not int or size < 1 or data["counts"] != counts:
+        raise ValueError("Inconsistent EC reference counts")
+    parts = list(_parts(sequences, size))
+    shards = data["shards"]
+    if len(shards) != len(parts):
+        raise ValueError("Incomplete EC shard list")
+    for (name, keys), shard in zip(parts, shards):
+        if (name != shard["id"] or shard["count"] != len(keys)
+                or file_sha256(root / (name + ".npz")) != shard["sha256"]):
+            raise ValueError(f"Invalid EC reference shard: {name}")
+    return data, parts, records
+
+
 class ECReference:
     """Verified EC-labelled sequences, addressed by full sequence SHA-256."""
 
     def __init__(self, root):
         self.root = Path(root)
-        data = json.loads((self.root / "manifest.json").read_text())
-        if data.get("status") != "completed":
-            raise ValueError("Incomplete EC reference; resume the build first")
-        if (data.get("schema") != SCHEMA or data.get("release") != RELEASE
-                or data.get("source_sha256") != SOURCE_SHA or data.get("taxonomy_sha256") != TAXONOMY_SHA
-                or not _compatible(data) or data.get("reference_sha256") != _identity(data)):
-            raise ValueError("EC reference release or fingerprint mismatch")
-        sequences, self._records, counts = _source(self.root / "source.tsv.gz")
-        size = data["shard_size"]
-        if type(size) is not int or size < 1 or data["counts"] != counts:
-            raise ValueError("Inconsistent EC reference counts")
-        self._parts = list(_parts(sequences, size))
-        shards = data["shards"]
-        if len(shards) != len(self._parts):
-            raise ValueError("Incomplete EC shard list")
-        for (name, keys), shard in zip(self._parts, shards):
-            if (name != shard["id"] or shard["count"] != len(keys)
-                    or file_sha256(self.root / (name + ".npz")) != shard["sha256"]):
-                raise ValueError(f"Invalid EC reference shard: {name}")
-        self.manifest = data
+        self.manifest, self._parts, self._records = _verified_snapshot(self.root)
 
     def records(self, sequence_sha256):
         """Return every accession and all its EC labels, without collapsing conflicts."""
@@ -149,8 +156,11 @@ class ECReference:
             yield shard["id"], dict(zip(keys, torch.from_numpy(values)))
 
 
-def _source(path):
-    taxonomy = _taxonomy(path.with_name("taxa.tsv.gz"))
+def _source(path, *, snapshot=None):
+    rows = snapshot["counts"]["entries"] if snapshot else SOURCE_ROWS
+    expected_sha = snapshot["source_sha256"] if snapshot else SOURCE_SHA
+    taxa_sha = snapshot["taxonomy_sha256"] if snapshot else TAXONOMY_SHA
+    taxonomy = _taxonomy(path.with_name("taxa.tsv.gz"), rows, taxa_sha)
     digest = sha256()
     seen, codes = set(), set()
     sequences, records = {}, defaultdict(list)
@@ -182,7 +192,7 @@ def _source(path):
             records[key].append(dict(accession=acc, ecs=ecs, sequence_sha256=key,
                                      length=len(seq), input_sha256=inp,
                                      organism_id=tax_id, organism_name=organism))
-    if len(seen) != SOURCE_ROWS or digest.hexdigest() != SOURCE_SHA:
+    if len(seen) != rows or digest.hexdigest() != expected_sha:
         raise ValueError("Unexpected or incomplete UniProt release; verify the pinned source")
     counts = dict(entries=len(seen), excluded=excluded, labelled=len(seen)-excluded,
                   multi_ec=multiple, pairs=labels, ecs=len(codes), sequences=len(sequences))
@@ -387,7 +397,18 @@ def _read_part(root, shard, keys):
     return values
 
 
-def _build(root, work, size, budget):
+def _previous_vectors(root, needed):
+    """Recover vectors by exact sequence only. Never carry forward a donor label."""
+    data, parts, records = _verified_snapshot(root, archived=True)
+    del records
+    vectors = {}
+    for (_, keys), shard in zip(parts, data["shards"]):
+        values = _read_part(root, shard, keys)
+        vectors.update((key, value.copy()) for key, value in zip(keys, values) if key in needed)
+    return vectors, dict(release=data["release"], reference_sha256=data["reference_sha256"])
+
+
+def _build(root, work, size, budget, previous):
     from .plmsearch_embedding import _input_fingerprint
     import torch
 
@@ -434,12 +455,17 @@ def _build(root, work, size, budget):
     _json(manifest_path, manifest)
     pending = parts[len(shards):]
     remaining = {k for _, keys in pending for k in keys}
-    cache, sources = _cached(work, remaining)
-    print(f"Pending {len(remaining)}; verified cache {len(cache)}; shards {len(parts)}", flush=True)
+    prior, donor = _previous_vectors(previous, remaining) if previous else ({}, None)
+    cache, sources = _cached(work, remaining - prior.keys())
+    print(f"Pending {len(remaining)}; previous {len(prior)}; verified cache {len(cache)}; "
+          f"shards {len(parts)}", flush=True)
     engine = None
     done = 0
     for name, keys in pending:
         vectors = {k: cache[k] for k in keys if k in cache}
+        cached = len(vectors)
+        vectors.update((k, prior.pop(k)) for k in keys if k in prior)
+        reused_previous = len(vectors) - cached
         missing = [k for k in keys if k not in vectors]
         if missing:
             if engine is None:
@@ -449,8 +475,10 @@ def _build(root, work, size, budget):
         filename = root / (name + ".npz")
         _write(filename, lambda fp: np.savez(fp, keys=keys, values=values))
         shard = dict(id=name, count=len(keys), sha256=file_sha256(filename), reused=len(keys)-len(missing))
-        if shard["reused"]:
+        if cached:
             shard["cache_sources"] = sources
+        if reused_previous:
+            shard["previous_reference"] = dict(donor, count=reused_previous)
         _read_part(root, shard, keys)
         shards.append(shard)
         _json(manifest_path, manifest)
@@ -470,17 +498,21 @@ def _build(root, work, size, budget):
     print("Complete", manifest["reference_sha256"], flush=True)
 
 
-def build(root, *, work=None, size=SIZE, budget=4096):
+def build(root, *, work=None, size=SIZE, budget=4096, previous=None):
     if size < 1 or budget < SCOPE["truncation_seq_length"] + 2:
         raise ValueError("Invalid shard size or token budget")
     from .esm_streaming import streamed_device_lock
 
     root = Path(root)
+    if previous is not None:
+        previous = Path(previous).resolve(strict=True)
+        if previous == root.resolve():
+            raise ValueError("Previous EC reference must be a separate completed directory")
     with (root / ".build.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         lock_gpu = os.environ.get("ALPHAGEM_ESM_STREAM_GPU") == "1"
         with streamed_device_lock() if lock_gpu else nullcontext():
-            _build(root, Path(work) if work else None, size, budget)
+            _build(root, Path(work) if work else None, size, budget, previous)
 
 
 def main():
@@ -489,15 +521,20 @@ def main():
     parser.add_argument("--download", action="store_true", help="Fetch the two pinned Swiss-Prot TSV files")
     parser.add_argument("--catalogue-only", action="store_true", help="Export protein, EC and taxonomy tables without inference")
     parser.add_argument("--cache-root", type=Path, help="Optional trusted local AlphaGEM working directory")
+    parser.add_argument("--previous-reference", type=Path,
+                        help="Reuse matching full-sequence vectors from a trusted completed EC release")
     parser.add_argument("--shard-size", type=int, default=SIZE)
     parser.add_argument("--token-budget", type=int, default=4096)
     args = parser.parse_args()
+    if args.previous_reference and args.catalogue_only:
+        parser.error("--previous-reference is only used when building embeddings")
     if args.download:
         _download(args.root)
     if args.catalogue_only:
         catalogue(args.root)
     else:
-        build(args.root, work=args.cache_root, size=args.shard_size, budget=args.token_budget)
+        build(args.root, work=args.cache_root, size=args.shard_size, budget=args.token_budget,
+              previous=args.previous_reference)
 
 
 if __name__ == "__main__":
