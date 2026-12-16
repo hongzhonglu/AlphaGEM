@@ -73,6 +73,27 @@ def test_four_sources_share_one_batch_without_collapsing_genes_or_multiple_hits(
     assert bad["status"] == "blocked" and not (tmp_path / "bad/evidence.json").exists()
 
 
+def test_default_threshold_replays_old_scores_and_includes_exact_cutoff(tmp_path, monkeypatch):
+    request = _request(tmp_path)
+    batch = _scores(request)
+    for row, probability in zip(batch["scores"], (0.44, math.nextafter(0.44, 0.0))):
+        row.update(probability=probability, logit=math.log(probability / (1 - probability)))
+    monkeypatch.setattr(runtime, "score_pairs", lambda *args, **kwargs: batch)
+    old, new = tmp_path / "old", tmp_path / "new"
+    args = dict(ez_root=tmp_path, features=tmp_path)
+    baseline = stage.run_stage(request, old, threshold=0.8, **args)
+    assert baseline["threshold"] == 0.8 and baseline["supported_gene_reactions"] == 0
+
+    monkeypatch.setattr(runtime, "score_pairs", lambda *args, **kwargs: pytest.fail("rescored"))
+    replay = stage.run_stage(request, new, reuse=old, **args)
+    assert replay["reused"] and replay["scores_sha256"] == baseline["scores_sha256"]
+    assert replay["threshold"] == 0.44 and replay["supported_gene_reactions"] == 1
+    assert {(row["specificity_score"], row["reason"]) for row in _read(new / "decisions.json")} == {
+        (0.44, "specificity_passed"),
+        (math.nextafter(0.44, 0.0), "below_specificity_threshold"),
+    }
+
+
 def test_missing_target_features_stop_before_decisions(tmp_path):
     out = tmp_path / "new"
     report = stage.run_stage(_request(tmp_path), out, ez_root=tmp_path, features=tmp_path / "missing")

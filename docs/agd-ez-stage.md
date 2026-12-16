@@ -2,10 +2,11 @@
 
 This is an incremental stage for saved tool calls. It uses the [AGD v2.7
 structure index extended with EC evidence](agd-specificity.md#look-up-specific-reactions-by-ec).
-It does not run searches, edit a model, transfer GPRs or overwrite other
-annotation stages. The default legacy pipeline and the older experimental
-`database` scorer remain independent. Only AlphaGEM.py and the module
-entry point dispatch this new stage, not the legacy src/main.py script.
+Run it alone for direct evidence, or [during an AGD write](agd-insertion.md#check-new-assignments-with-ezspecificity)
+to check independently resolved assignments. It does not rerun searches or
+derive GPRs. Both AlphaGEM.py and its compatibility wrapper src/main.py
+support these modes. The default legacy pipeline and the older experimental
+`database` scorer remain independent.
 
 ## Installation and invocation
 
@@ -23,7 +24,7 @@ From the checkout, with a saved target directory named `target`:
 ```bash
 conda run -n AlphaGEM python AlphaGEM.py --annotation-backend agd --ez-stage \
   --work-dir working/target --index working/ec.sqlite \
-  --specificity-threshold 0.8 --ensemble-threshold 0.4 \
+  --specificity-threshold 0.44 --ensemble-threshold 0.4 \
   --output-dir working/target/ezspecificity/run-01
 ```
 
@@ -69,7 +70,7 @@ input error, distinct from a verified empty table.
    1–1450 standard residues. The ligand must be a connected supported
    graph with 2–280 heavy atoms.
 4. Require **every** remaining substrate to clear `--specificity-threshold`
-   (minimum sigmoid score ≥ 0.8 by default, range 0–1). A competing equation
+   (minimum sigmoid score ≥ 0.44 by default, range 0–1). A competing equation
    containing the same tested ligands can block a vote, even if its
    direction is unknown. Other untestable equations retain their own
    rejection reason; passing a test is not a claim of exclusive activity.
@@ -79,6 +80,13 @@ input error, distinct from a verified empty table.
    not a fifth vote. Support requires ≥ `--ensemble-threshold` (default
    0.4, range 0–0.8). These settings are operational, not calibrated
    accuracy claims. Threshold rejection is not proof of absent activity.
+
+The 0.44 default is a working cutoff, selected for positive-class F1 on
+82 public, deduplicated fold-0 test pairs from one family. It tied with
+0.43 on a 0.01 grid. Compared with 0.80, recall went from 60.9% to 87.0%
+and precision from 87.5% to 76.9%. This is a retrospective pair-level
+comparison, not validation of reaction assignments or of other folds.
+Pass `--specificity-threshold 0.80` to reproduce the previous cutoff.
 
 ## Target feature contract
 

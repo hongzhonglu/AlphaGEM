@@ -24,6 +24,7 @@ from .plmsearch_pipeline import file_sha256
 
 ROOT = Path(__file__).resolve().parents[1]
 MASTER = "var/reaction-integration/full/alphagem-agd-id-v2.7/alphagem_master.sqlite"
+DEFAULT_SPECIFICITY_THRESHOLD = 0.44
 
 
 def _sources(work):
@@ -191,7 +192,7 @@ def _batch(request, ez_root, features, fold, batch_size, reuse):
 
 
 def run_stage(request, output, *, ez_root, features, fold=0, batch_size=4,
-              threshold=0.8, ensemble_threshold=0.4, reuse=None):
+              threshold=DEFAULT_SPECIFICITY_THRESHOLD, ensemble_threshold=0.4, reuse=None):
     """Publish one atomic result; no partially scored outputs on any failure."""
     output = Path(output)
     if os.path.lexists(output):
@@ -235,8 +236,43 @@ def run_stage(request, output, *, ez_root, features, fold=0, batch_size=4,
     return report
 
 
+def add_scoring_arguments(parser):
+    """One set of options for standalone scoring and the AGD writer."""
+    parser.add_argument("--ez-root", type=Path, help="Default: <resource-root>/tools/EZSpecificity")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--ez-features", type=Path, help="Default: <work-dir>/ezspecificity/features")
+    mode.add_argument("--reuse-from", type=Path, help="Reapply thresholds to an identical scored run")
+    parser.add_argument("--ez-fold", type=int, choices=range(4), default=0)
+    parser.add_argument("--ez-batch-size", type=int, default=4)
+    parser.add_argument("--specificity-threshold", type=float, default=DEFAULT_SPECIFICITY_THRESHOLD,
+                        help="Minimum EZSpecificity score for each substrate, inclusive (default: %(default)s)")
+    parser.add_argument("--ensemble-threshold", type=float, default=0.4)
+
+
+def score_workdir(args, work, master, output, *, target_digest=None):
+    """Bind scoring to the current database, four tool files and normalized FASTA."""
+    root, work = args.resource_root.resolve(), work.resolve()
+    if os.path.lexists(output):
+        raise FileExistsError(f"Output directory already exists: {output}")
+    _check_frozen(master)
+    release = dict(index_sha256=file_sha256(args.index), agd_sha256=file_sha256(master))
+    with open_index(args.index) as index, AGDReactionDatabase(master) as db:
+        verify(index)
+        request = prepare(work, Catalogue(index, db, root), release)
+    if target_digest is not None and request["inputs"][f"{work.name}.fasta"] != target_digest:
+        raise ValueError("EZSpecificity inputs belong to a different target FASTA")
+    return run_stage(request, output,
+                     ez_root=args.ez_root or root / "tools/EZSpecificity",
+                     features=args.ez_features or work / "ezspecificity/features",
+                     fold=args.ez_fold, batch_size=args.ez_batch_size,
+                     threshold=args.specificity_threshold, ensemble_threshold=args.ensemble_threshold,
+                     reuse=args.reuse_from)
+
+
 def main(argv=None, *, as_backend=False):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+                                     epilog="For scoring during verified AGD insertion, use "
+                                            "python -m src.agd_insertion --ez-stage --help.")
     if as_backend:
         parser.add_argument("--annotation-backend", choices=["agd"], required=True)
         parser.add_argument("--ez-stage", action="store_true", required=True)
@@ -245,30 +281,13 @@ def main(argv=None, *, as_backend=False):
     parser.add_argument("--index", type=Path, required=True, help="Verified #20 EC extension")
     parser.add_argument("--annotation-db", type=Path, help="AGD v2.7 master")
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--ez-root", type=Path, help="Default: <resource-root>/tools/EZSpecificity")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--ez-features", type=Path, help="Default: <work-dir>/ezspecificity/features")
-    mode.add_argument("--reuse-from", type=Path, help="Reapply thresholds to an identical scored run")
-    parser.add_argument("--ez-fold", type=int, choices=range(4), default=0)
-    parser.add_argument("--ez-batch-size", type=int, default=4)
-    parser.add_argument("--specificity-threshold", type=float, default=0.8)
-    parser.add_argument("--ensemble-threshold", type=float, default=0.4)
+    add_scoring_arguments(parser)
     args = parser.parse_args(argv)
-    root, work = args.resource_root.resolve(), args.work_dir.resolve()
-    master = args.annotation_db or root / MASTER
-    if os.path.lexists(args.output_dir):
-        parser.error("Output directory already exists")
-    _check_frozen(master)
-    release = dict(index_sha256=file_sha256(args.index), agd_sha256=file_sha256(master))
-    with open_index(args.index) as index, AGDReactionDatabase(master) as db:
-        verify(index)
-        request = prepare(work, Catalogue(index, db, root), release)
-    report = run_stage(request, args.output_dir,
-                       ez_root=args.ez_root or root / "tools/EZSpecificity",
-                       features=args.ez_features or work / "ezspecificity/features",
-                       fold=args.ez_fold, batch_size=args.ez_batch_size,
-                       threshold=args.specificity_threshold, ensemble_threshold=args.ensemble_threshold,
-                       reuse=args.reuse_from)
+    master = args.annotation_db or args.resource_root / MASTER
+    try:
+        report = score_workdir(args, args.work_dir, master, args.output_dir)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 2 if report["status"] == "blocked" else 0
 

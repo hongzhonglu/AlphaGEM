@@ -194,7 +194,11 @@ Usage:
     `--work-dir`, `--index` and `--output-dir`. The default EZSpecificity
     root is `tools/EZSpecificity`; the prepared target features default to
     `<work-dir>/ezspecificity/features`. No feature pack means a blocked run
-    (exit 2), never a low score. This stage outputs direct evidence only.
+    (exit 2), unless reusing a verified complete score batch. Without
+    `--decisions`, scoring produces direct evidence only. Add `--ez-stage`
+    and `--index` to a [resolved AGD write](docs/agd-insertion.md#check-new-assignments-with-ezspecificity)
+    to require that evidence before inserting new reactions. The writer
+    still requires independent GPR, site and interval evidence.
     See [AGD structure index and EZSpecificity](docs/agd-specificity.md)
     for direct and inherited EC lookup, the public inference check and
     archived target coverage diagnostic. The optional concrete reaction
@@ -203,7 +207,7 @@ Usage:
     equations, optionally restricted by `--parent-rhea 15177`.
   - **--ensemble-threshold**: Minimum combined evidence score (default `0.4`, range 0–0.8).
   - **--annotation-db**: SQLite database for the selected backend. **--specificity-scores**: score JSON for the experimental `database` backend only.
-  - **--specificity-threshold**: Minimum uncalibrated score (default `0.8` for `database` and AGD `--ez-stage`). The AGD stage tests each distinguishable reaction independently, then applies `--ensemble-threshold`. Use `--reuse-from` to reapply thresholds to an identical, completed AGD run.
+  - **--specificity-threshold**: Minimum uncalibrated score, inclusive. Default `0.44` for AGD `--ez-stage` (based on the public fold-0 subset); `0.8` for the separate `database` backend. The AGD stage tests each distinguishable reaction independently, then applies `--ensemble-threshold`. Use `--reuse-from` to reapply thresholds to an identical, completed AGD run.
   - **--specificity-margin**: Ranking margin for the experimental `database` backend only (default `0.1`).
   - **--mode**: Workflow mode. Default: `structure_alignment`. Choices: `structure_alignment`, `plmsearch`
   - **--plm-threshold**, **--plm-score**: PLMSearch homolog score, fraction from 0 to 1. Default: `0.8`.

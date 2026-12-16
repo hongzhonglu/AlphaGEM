@@ -4,10 +4,55 @@ Use `python AlphaGEM.py --annotation-backend agd` or the equivalent
 `python -m src.agd_insertion` in the AlphaGEM environment. Both select
 AGD v2.7 and its native reference as one versioned pair. This incremental
 step accepts either resolved decisions or a matching target archive. It
-does not rerun homology, infer new protein functions, run EZSpecificity or
-solve a new gapfill problem. The default CLI remains `legacy`.
+does not rerun homology or solve a new gapfill problem. EZSpecificity is
+opt-in for new assignments only. The default CLI remains `legacy`.
 The AGD master is an external read-only resource. Never substitute an EC,
 a database cross-reference or a catalogue side label for a resolved assignment.
+
+## Check new assignments with EZSpecificity
+
+Use `--ez-stage` together with **independently resolved** `--decisions`.
+This runs the [four-tool scorer](agd-ez-stage.md) once before publishing
+the AGD model. For a verified target draft with its matching audit:
+
+```bash
+conda run -n AlphaGEM python AlphaGEM.py --annotation-backend agd --ez-stage \
+  --annotation-db var/reaction-integration/full/alphagem-agd-id-v2.7/alphagem_master.sqlite \
+  --model working/draft/model.json --reference-model yeast \
+  --work-dir working/target --index working/ec.sqlite \
+  --decisions resolved.json --output-dir working/checked-target
+```
+
+Alternatively, use `--from-search working/target` in place of `--model`
+and `--reference-model`. This also supplies the default tool directory.
+The normalized FASTA must match the target of the draft. Keep output
+outside the input archive. Use `python -m src.agd_insertion --ez-stage --help`
+for the combined options. Without `--decisions`, the top-level
+`--ez-stage` command runs the scorer alone. Historical migration is separate.
+
+- Only a **support** vote for the same target gene and AGD reaction counts.
+  Defaults: each tested pair ≥ 0.44 and combined source weight ≥ 0.4.
+  Existing reactions retain their GPR and interval without requiring
+  fresh votes. A matched assignment never adds an OR branch.
+- A new assignment still needs the full GPR, sites, bounds and independent
+  evidence described below. By default every gene in its rule must have
+  support. If the independent assignment identifies catalytic genes in a
+  complex, its optional `ez_genes` list can specify them. Every listed
+  gene must belong to the rule and be supported. Removing all listed genes
+  must disable the entire Boolean rule, so no alternative can bypass the
+  check. The full rule, including other required subunits, is preserved.
+- The writer consumes the freshly aggregated `ezspecificity/evidence.json`,
+  not a user-supplied vote file. Neither that file nor the scorer's
+  `decisions.json` can replace the independent assignments. To reuse scores,
+  point `--reuse-from` at the directory containing the original scored
+  `report.json` and `scores.json`. A combined run saves those under
+  `<output-dir>/ezspecificity/`. Use a new output directory for every run.
+- Missing features or invalid cached scores stop the run (exit 2) with
+  a scoring report and no model. An unsupported new assignment rejects
+  the batch (exit 1) with an audit and no model. A successful write records
+  the scoring report and evidence digest in `audit.json` next to the
+  re-read-checked `model.json`. With `--dry-run`, only evidence and audit
+  are published.
 
 ## Migrate a target archive
 
