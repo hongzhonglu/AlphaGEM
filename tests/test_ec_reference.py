@@ -108,6 +108,61 @@ def test_changed_metadata_is_not_a_valid_reference(tiny):
     with pytest.raises(ValueError, match="fingerprint"):
         ref.ECReference(path)
 
+
+def test_previous_release_reuses_only_unchanged_sequences_and_keeps_new_labels(tiny, monkeypatch):
+    previous, calls = tiny
+    ref.build(previous, size=1)
+    old_sha = ref.ECReference(previous).manifest["reference_sha256"]
+    calls.clear()
+    current = previous / "next"
+    current.mkdir()
+    source = gzip.decompress((previous / "source.tsv.gz").read_bytes())
+    source = source.replace(b"1.2.3.4", b"2.4.6.8").replace(b"MNSG", b"MNSK")
+    (current / "source.tsv.gz").write_bytes(gzip.compress(source))
+    (current / "taxa.tsv.gz").write_bytes((previous / "taxa.tsv.gz").read_bytes())
+    monkeypatch.setattr(ref, "RELEASE", "next")
+    monkeypatch.setattr(ref, "SOURCE_SHA", sha256(source).hexdigest())
+    with pytest.raises(ValueError, match="fingerprint"):
+        ref.ECReference(previous)
+    ref.build(current, previous=previous, size=2)
+    assert calls == ["MNSK"]
+    db = ref.ECReference(current)
+    shard, = db.manifest["shards"]
+    assert shard["previous_reference"] == dict(release="2026_04", reference_sha256=old_sha, count=1)
+    assert db.records(sha256(b"AST").hexdigest())[0]["ecs"] == ("2.3.4.5", "2.4.6.8")
+    assert set(next(db.iter_shards())[1]) == {sha256(seq).hexdigest() for seq in (b"AST", b"MNSK")}
+
+
+@pytest.mark.parametrize("damage", ["checkpoint", "recipe", "shard", "status", "source"])
+def test_incompatible_donor_stops_before_embedding(tiny, damage):
+    previous, calls = tiny
+    ref.build(previous)
+    calls.clear()
+    current = previous / "next"
+    current.mkdir()
+    for filename in ("source.tsv.gz", "taxa.tsv.gz"):
+        (current / filename).write_bytes((previous / filename).read_bytes())
+    manifest = previous / "manifest.json"
+    data = json.loads(manifest.read_text())
+    if damage == "checkpoint":
+        data["model"]["checkpoint_sha256"] = "other"
+    elif damage == "recipe":
+        data["recipe"]["representation_layer"] -= 1
+    elif damage == "status":
+        data["status"] = "building"
+    elif damage == "source":
+        data["source_sha256"] = "other"
+    else:
+        (previous / "00000.npz").write_bytes(b"corrupt")
+    data["reference_sha256"] = ref._identity(data)
+    manifest.write_text(json.dumps(data))
+    with pytest.raises(ValueError):
+        ref.build(current, previous=previous)
+    assert not calls
+    with pytest.raises(ValueError, match="Incomplete"):
+        ref.ECReference(current)
+
+
 def test_catalogue_can_be_checked_before_inference_and_cannot_masquerade_as_ready(tiny):
     path, calls = tiny
     ref.catalogue(path)

@@ -207,6 +207,8 @@ Usage:
     equations, optionally restricted by `--parent-rhea 15177`.
   - **--ensemble-threshold**: Minimum combined evidence score (default `0.4`, range 0–0.8).
   - [Direct PLMSearch EC search](docs/plmsearch-ec.md) uses a separate `--plm-ec-threshold` (strictly above `0.9` by default) against the Swiss-Prot EC reference.
+    The [EC reference builder](docs/ec-reference.md) accepts `--previous-reference DIR`
+    to reuse verified vectors for identical sequences when updating the snapshot.
   - [EC preparation](docs/ec-handoff.md): `--annotation-backend agd --ez-stage --prepare-only` accepts `--work-dir` or `--fasta`. Only a gene and normalized EC with at least 0.4 source support can retrieve concrete AGD reactions. This mode performs no EZSpecificity inference.
   - **--annotation-db**: SQLite database for the selected backend. **--specificity-scores**: score JSON for the experimental `database` backend only.
   - **--specificity-threshold**: Minimum uncalibrated score, inclusive. Default `0.44` for AGD `--ez-stage` (based on the public fold-0 subset); `0.8` for the separate `database` backend. The AGD stage tests each distinguishable reaction independently, then applies `--ensemble-threshold`. Use `--reuse-from` to reapply thresholds to an identical, completed AGD run.
