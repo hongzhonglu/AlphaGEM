@@ -136,7 +136,6 @@ def prepare_archive(work, db, reference, output, *, index_sha256, resource_root=
     return report
 
 
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--annotation-backend", choices=["agd"], required=True)
@@ -178,4 +177,3 @@ def main(argv=None):
         parser.error(str(exc))
     print(json.dumps(result, indent=2))
     return 0
-

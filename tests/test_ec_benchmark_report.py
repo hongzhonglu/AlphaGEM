@@ -9,7 +9,9 @@ from openpyxl import Workbook
 import pytest
 
 from src import ec_handoff
-from src.ec_benchmark_report import _comparison, _pilot_counts, _pilot_row, _project, _run, _validate_cohort
+from src.ec_benchmark_report import (
+    _Coverage, _comparison, _pilot_counts, _pilot_row, _project, _run, _validate_cohort,
+)
 from src.ec_specificity import content_digest, file_digest
 
 
@@ -43,12 +45,48 @@ def test_coverage_comparison_freezes_other_votes_and_only_counts_submitted_targe
     scores = {("g", "1.1.1.1"): (0.3, "eggnog"),
               ("h", "1.1.1.2"): (0.4, "eggnog;plmsearch"),
               ("g", "1.1.1.3"): (0.5, "clean;deepec;plmsearch")}
-    result = _comparison({"g", "h", "no_hits"}, old, labels, scores)
+    projected_ec = set()
+    result = _comparison({"g", "h", "no_hits"}, old, labels, scores, projected_ec=projected_ec)
+    assert projected_ec == {"1.1.1.1", "1.1.1.3"}
+    assert result["projected_genes"] == result["passed_gene_gain"] == 1
+    assert result["passed_genes"] == 2 and result["passed_gene_loss"] == 0
     assert result["targets"] == 3 and result["old_raw_genes"] == 1
     assert result["old_projected_ec"] == result["new_plm_ec"] == 2
     assert result["shared"] == result["old_only"] == result["new_only"] == 1
     assert result["projected_pass"] == result["passed"] == 2
     assert result["pass_gain"] == result["pass_loss"] == result["plm_decisive"] == 1
+
+
+def test_coverage_unions_references_and_ec_codes_without_merging_archive_targets():
+    coverage = _Coverage()
+    labels = {"A": {"1.1.1.1"}, "B": {"1.1.1.2"}, "C": set(), "outside": {"1.1.1.9"}}
+    # A reference with two labels produces two hit rows, not two unique accessions.
+    a, b, c = (("g", f"1.1.1.{i}") for i in (1, 2, 3))
+    plm, other = (0.4, "eggnog;plmsearch"), (0.4, "clean;deepec")
+    hit = dict(gene_id="g", reference_id="D")
+    coverage.add({"g", "zero"}, {"g": {"B", "C", "missing"}, "pilot": {"outside"}},
+                 [dict(hit, ec=a[1]), dict(hit, ec=c[1])],
+                 {a: plm, b: other, c: (0.1, "plmsearch")}, {a: 27})
+    # The same local gene ID occurs in a second archive. A is shared across archives.
+    coverage.add({"g"}, {"g": {"A", "B"}}, [dict(hit, reference_id="A", ec=a[1])],
+                 {a: plm}, {a: 27})
+    result = coverage.summary(labels)
+    assert result["references"] == {"old": 4, "new": 2, "shared": 1, "gained": 1, "lost": 3}
+    assert result["lost_reference_sources"] == {"absent": 1, "no_valid_ec": 1, "labelled": 1}
+    assert result["plm_ec"] == {"old": 2, "new": 2, "shared": 1, "gained": 1, "lost": 1}
+    assert (result["targets"], result["passed_genes"], result["mapped_genes"]) == (3, 2, 2)
+    assert (result["passed_gene_ec"], result["mapped_gene_ec"]) == (3, 2)
+    assert (result["passed_ec"], result["mapped_ec"]) == (2, 1)
+    assert result["gene_ec_coverage"] == pytest.approx(2 / 3)
+    assert result["ec_coverage"] == 0.5
+
+
+def test_empty_denominator_is_not_a_zero_retrieval_rate():
+    coverage = _Coverage()
+    coverage.add({"unannotated"}, {}, [], {}, {})
+    result = coverage.summary({})
+    assert result["passed_genes"] == result["passed_ec"] == result["passed_gene_ec"] == 0
+    assert result["ec_coverage"] is None and result["gene_ec_coverage"] is None
 
 
 @pytest.mark.parametrize("other_score", [0.0, 0.4])

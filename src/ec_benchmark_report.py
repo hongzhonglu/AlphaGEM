@@ -174,7 +174,53 @@ def _plm(scores):
     return {key for key, (_, sources) in scores.items() if "plmsearch" in sources.split(";")}
 
 
-def _comparison(targets, old, labels, scores):
+def _changes(previous, current):
+    return dict(old=len(previous), new=len(current), shared=len(previous & current),
+                gained=len(current - previous), lost=len(previous - current))
+
+
+def _fraction(numerator, denominator):
+    return numerator / denominator if denominator else None
+
+
+class _Coverage:
+    """Union accessions and normalized ECs globally, keeping target IDs local to each archive."""
+
+    def __init__(self):
+        self.old_refs, self.new_refs, self.new_ec = set(), set(), set()
+        self.passed_ec, self.mapped_ec = set(), set()
+        self.counts = Counter()
+
+    def add(self, targets, old, hits, scores, mapped):
+        # Historical hits may include the supplemented pilot. Select the submitted genes only.
+        for gene in targets:
+            self.old_refs.update(old.get(gene, ()))
+        for hit in hits:
+            if hit["gene_id"] not in targets or not hit["reference_id"].strip():
+                raise ValueError("Invalid target or reference in PLMSearch hits")
+            self.new_refs.add(hit["reference_id"])
+        self.new_ec.update(ec for _, ec in _plm(scores))
+        passed = {key for key, (score, _) in scores.items() if score >= 0.4}
+        self.passed_ec.update(ec for _, ec in passed)
+        self.mapped_ec.update(ec for _, ec in mapped)
+        self.counts.update(targets=len(targets), passed_genes=len({g for g, _ in passed}),
+                           mapped_genes=len({g for g, _ in mapped}),
+                           passed_gene_ec=len(passed), mapped_gene_ec=len(mapped))
+
+    def summary(self, labels):
+        old_ec, _, _ = _project(self.old_refs, labels)
+        lost = self.old_refs - self.new_refs
+        _, missing, incomplete = _project(lost, labels)
+        return dict(**self.counts, references=_changes(self.old_refs, self.new_refs),
+                    plm_ec=_changes(old_ec, self.new_ec),
+                    lost_reference_sources=dict(absent=missing, no_valid_ec=incomplete,
+                                                labelled=len(lost) - missing - incomplete),
+                    passed_ec=len(self.passed_ec), mapped_ec=len(self.mapped_ec),
+                    gene_ec_coverage=_fraction(self.counts["mapped_gene_ec"], self.counts["passed_gene_ec"]),
+                    ec_coverage=_fraction(len(self.mapped_ec), len(self.passed_ec)))
+
+
+def _comparison(targets, old, labels, scores, *, projected_ec=None):
     """Hold the other three votes fixed. Old IDs are a diagnostic counterfactual only."""
     prior = set()
     counts = Counter(old_raw_genes=0, old_refs=0, missing_refs=0, incomplete_refs=0, old_projected_genes=0)
@@ -189,9 +235,14 @@ def _comparison(targets, old, labels, scores):
     three = {key: round(score - (0.1 if key in new else 0), 10)
              for key, (score, _) in scores.items()}
     projected = {key for key, score in three.items() if score >= 0.4 or (score >= 0.3 and key in prior)}
+    if projected_ec is not None:
+        projected_ec.update(ec for _, ec in projected)
+    genes = _changes({g for g, _ in projected}, {g for g, _ in passed})
     counts.update(targets=len(targets), new_genes=len({g for g, _ in new}),
                   old_projected_ec=len(prior), new_plm_ec=len(new), shared=len(prior & new),
                   old_only=len(prior - new), new_only=len(new - prior),
+                  projected_genes=genes["old"], passed_genes=genes["new"],
+                  passed_gene_gain=genes["gained"], passed_gene_loss=genes["lost"],
                   projected_pass=len(projected), passed=len(passed),
                   pass_gain=len(passed - projected), pass_loss=len(projected - passed),
                   plm_decisive=sum(three[k] < 0.4 for k in passed))
@@ -235,7 +286,7 @@ def _validate_cohort(tag, cohort, cases, original):
             raise ValueError(f"Mismatched pilot case: {case_id}, {tag}, {gene}")
 
 
-def _pilot(work, cohort, cases, codes, pilot, output, old, labels, normalize, versions):
+def _pilot(work, cohort, cases, codes, pilot, output, old, labels, normalize, versions, coverage):
     targets = read_sequences(pilot / work.name / f"{work.name}_homoleft.fasta")
     if work.name != cohort["name"] or targets.keys() != cohort["cases"].keys():
         raise ValueError(f"Pilot worklist changed: {work.name}")
@@ -243,7 +294,10 @@ def _pilot(work, cohort, cases, codes, pilot, output, old, labels, normalize, ve
     for mode in ("all", "exclude"):
         folder = output / "pilot" / mode / work.name
         runs[mode] = _run(folder, targets, mode == "exclude", versions)
-        for hit in _rows(folder / "plmsearch_ec_hits.tsv"):
+        hits = list(_rows(folder / "plmsearch_ec_hits.tsv"))
+        scores, mapped, _ = runs[mode]
+        coverage[mode].add(targets, old, hits, scores, mapped)
+        for hit in hits:
             flags = {k: int(hit[k]) for k in ("same_accession", "identical", "same_model_input")}
             if mode == "exclude" and any(flags.values()):
                 raise ValueError(f"Self hit survived exclusion: {folder}")
@@ -278,8 +332,48 @@ def _pilot_counts(rows):
     return result
 
 
+def _ratio(numerator, denominator):
+    value = _fraction(numerator, denominator)
+    return "无分母" if value is None else f"{numerator:,}/{denominator:,}（{value:.2%}）"
+
+
+def _coverage_tables(coverage):
+    groups = (("archives", "18 档常规"), ("all", "100 例常规"), ("exclude", "100 例排自比"))
+    lines = [
+        "## PLMSearch 独立命中与变化", "",
+        "每组跨档合并后，参考蛋白按 Swiss-Prot 登录号去重，规范 EC 按编号去重。"
+        "旧 EC 来自历史命中的当前标签投影。100 例两行使用同一历史基准，仅新搜索区分是否排自比。", "",
+        "| 范围 | 统计单位 | 旧 | 新 | 共有 | 新增 | 失去 |",
+        "|---|---|---:|---:|---:|---:|---:|",
+    ]
+    for key, label in groups:
+        for field, unit in (("references", "参考蛋白"), ("plm_ec", "规范 EC")):
+            c = coverage[key][field]
+            lines.append(f"| {label} | {unit} | {c['old']:,} | {c['new']:,} | {c['shared']:,} | "
+                         f"{c['gained']:,} | {c['lost']:,} |")
+    lost = coverage["archives"]["lost_reference_sources"]
+    lines += [
+        "", f"18 档旧有新无的参考编号中，{lost['absent']:,} 个不在当前 EC 来源表，"
+        f"{lost['no_valid_ec']:,} 个没有可用规范 EC，另 {lost['labelled']:,} 个在来源表有标签。"
+        "来源表有标签不等于实际搜索库包含该序列，不能据此归因为阈值过滤。", "",
+        "## 0.4 过线与 AGD 检索覆盖率", "",
+        "按四工具合计分统计所有 EC。目标蛋白按归档和蛋白编号去重，蛋白–EC 对再区分规范 EC。"
+        "至少有一个具体式即计可检索。100 例此处包含非目标 EC，与上面的指定 EC 统计口径不同。", "",
+        "| 范围 | 过线蛋白/提交蛋白 | 可检索蛋白/过线蛋白 | 可检索蛋白–EC 对/过线对 | 可检索规范 EC/过线规范 EC |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    for key, label in groups:
+        c = coverage[key]
+        lines.append(f"| {label} | {_ratio(c['passed_genes'], c['targets'])} | "
+                     f"{_ratio(c['mapped_genes'], c['passed_genes'])} | "
+                     f"{_ratio(c['mapped_gene_ec'], c['passed_gene_ec'])} | "
+                     f"{_ratio(c['mapped_ec'], c['passed_ec'])} |")
+    return lines + [""]
+
+
 def _report(data):
     p, a = data["pilot"], data["archives"]
+    codes = data["coverage"]["archives"]["passed_ec_change"]
     lines = [
         "# EC 前置评分覆盖核查", "",
         f"参考范围：{data['reference_label']}（{data['release']}）。"
@@ -315,11 +409,16 @@ def _report(data):
         "旧编号仅作事后标签投影；若同一编号版本间序列有变化，投影不等于原注释。", "",
         f"固定其他三工具，只在统计时将 PLM 的 0.1 票换成历史投影，得到 {a['projected_pass']:,} 组过线。"
         f"实际新流程 {a['passed']:,} 组过线，其中新增 {a['pass_gain']:,} 组、失去 {a['pass_loss']:,} 组。"
+        "过线状态只在其他三工具合计 0.3 分时受 PLM 票影响。"
         f"新流程中 {a['plm_decisive']:,} 组依赖 PLM 票过线，{a['mapped_gene_ec']:,} 组能查到具体式，"
         f"其余 {a['passed']-a['mapped_gene_ec']:,} 组无可检索式。"
         "旧命中不参与新评分，增减不代表对错。详见 [分归档结果](archives.csv)。", "",
+        f"同一对照下，过线蛋白从 {a['projected_genes']:,} 个变为 {a['passed_genes']:,} 个"
+        f"（新增 {a['passed_gene_gain']:,}，失去 {a['passed_gene_loss']:,}）；"
+        f"跨档去重的过线规范 EC 从 {codes['old']:,} 个变为 {codes['new']:,} 个"
+        f"（新增 {codes['gained']:,}，失去 {codes['lost']:,}）。", "",
     ]
-    return "\n".join(lines)
+    return "\n".join(lines + _coverage_tables(data["coverage"]))
 
 
 def summarize(root: Path, pilot: Path, output: Path, db, *, reference_label: str):
@@ -342,6 +441,8 @@ def summarize(root: Path, pilot: Path, output: Path, db, *, reference_label: str
         codes[parent].add(normalize(ec))
     labels = _labels(root / "data_available/ec_reference/uniprot_2026_04/source.tsv.gz", normalize)
     pilot_rows, archives, versions, totals = [], [], set(), Counter()
+    coverage = {mode: _Coverage() for mode in ("archives", "all", "exclude")}
+    projected_ec = set()
     for tag, original in _read(pin)["models"].items():
         work = root / "working" / Path(original["file"]).parent.name
         targets = read_sequences(work / f"{work.name}_homoleft.fasta")
@@ -352,9 +453,12 @@ def summarize(root: Path, pilot: Path, output: Path, db, *, reference_label: str
             selected.update(cohort["cases"])
         old = _historical(work, selected)
         if cohort:
-            pilot_rows.extend(_pilot(work, cohort, cases, codes, pilot, output, old, labels, normalize, versions))
-        scores, mapped, info = _run(output / "archives" / work.name, targets, False, versions)
-        counts = _comparison(targets, old, labels, scores)
+            pilot_rows.extend(_pilot(work, cohort, cases, codes, pilot, output, old, labels,
+                                     normalize, versions, coverage))
+        folder = output / "archives" / work.name
+        scores, mapped, info = _run(folder, targets, False, versions)
+        coverage["archives"].add(targets, old, _rows(folder / "plmsearch_ec_hits.tsv"), scores, mapped)
+        counts = _comparison(targets, old, labels, scores, projected_ec=projected_ec)
         counts.update(mapped_gene_ec=len(mapped), mapped_genes=info["distinct_mapped_genes"],
                       gene_reactions=info["gene_reactions"])
         totals.update(counts)
@@ -366,7 +470,9 @@ def summarize(root: Path, pilot: Path, output: Path, db, *, reference_label: str
     release, ref_sha, threshold, index_sha = versions.pop()
     data = dict(reference_label=reference_label, release=release, reference_sha256=ref_sha,
                 plm_threshold=threshold, index_sha256=index_sha, inference_run=False,
+                coverage={mode: group.summary(labels) for mode, group in coverage.items()},
                 pilot=_pilot_counts(pilot_rows), archives=dict(totals))
+    data["coverage"]["archives"]["passed_ec_change"] = _changes(projected_ec, coverage["archives"].passed_ec)
     _write(output / "pilot100.csv", pilot_rows)
     _write(output / "archives.csv", archives)
     with (output / "analysis.json").open("x", encoding="utf-8") as out:
