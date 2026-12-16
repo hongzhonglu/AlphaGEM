@@ -33,10 +33,16 @@ def main():
     router = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     router.add_argument("--annotation-backend", action="append")
     router.add_argument("--ez-stage", action="store_true")
+    router.add_argument("--prepare-only", action="store_true")
     router.add_argument("--decisions")
     selected, _ = router.parse_known_args()
     if len(selected.annotation_backend or []) > 1:
         router.error("Specify --annotation-backend only once")
+    if selected.prepare_only:
+        if not selected.ez_stage or selected.annotation_backend != ["agd"] or selected.decisions is not None:
+            router.error("--prepare-only requires --annotation-backend agd --ez-stage without --decisions")
+        from src.ec_handoff import main as prepare_ec
+        raise SystemExit(prepare_ec())
     if selected.ez_stage:
         if selected.annotation_backend != ["agd"]:
             router.error("--ez-stage requires --annotation-backend agd")
