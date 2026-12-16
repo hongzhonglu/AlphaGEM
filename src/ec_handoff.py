@@ -1,0 +1,181 @@
+"""Four EC tools → AGD equations. No direction choice or EZSpecificity inference."""
+
+import argparse
+from collections import Counter, defaultdict
+import csv
+from functools import partial
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from .ec_specificity import content_digest, file_digest, gene_id, read_sequences
+from .use_plmsearch_ec import DEFAULT_REFERENCE, ROOT, search_ec
+
+
+def _targets(work):
+    name = work.name
+    fasta = work / f"{name}.fasta"
+    subset = work / f"{name}_homoleft.fasta"
+    sequences = read_sequences(fasta)
+    targets = read_sequences(subset)
+    if not sequences or any(not seq or sequences.get(gene) != seq for gene, seq in targets.items()):
+        raise ValueError("Invalid direct annotation worklist or mismatched FASTA")
+    matrix = work / f"matrix_homolog{name}.xlsx"
+    if matrix.exists():
+        import pandas as pd
+        homologs = pd.read_excel(matrix, dtype=str, keep_default_na=False).iloc[:, 2]
+        if targets.keys() != sequences.keys() - {gene_id(g) for g in homologs}:
+            raise ValueError("Submitted proteins disagree with the original homolog matrix")
+    elif targets.keys() != sequences.keys():
+        raise ValueError("A subset requires its original homolog matrix")
+    return targets
+
+
+def _equation(db, rid):
+    terms = [dict(slot=slot, metabolite_id=mid, role=role, coefficient=q, smiles=graph)
+             for slot, mid, role, q, graph in db.execute("""
+                 SELECT slot,metabolite_id,role,coefficient,smiles
+                 FROM term JOIN compound USING(metabolite_id)
+                 WHERE reaction_id=? ORDER BY slot""", (rid,))]
+    if not terms or any(not t["smiles"] for t in terms):
+        raise ValueError(f"Incomplete indexed equation: {rid}")
+    return terms
+
+
+def _map(db, passed, targets, directory):
+    """One concrete request per gene × reaction; independent passing ECs stay distinct."""
+    equations, links, options = {}, defaultdict(list), {}
+    reasons = Counter()
+    mapping = directory / "ec_reaction_mapping.tsv"
+    with mapping.open("x", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out, delimiter="\t", lineterminator="\n")
+        writer.writerow(["gene_id", "ec", "score", "sources", "reaction_id", "basis", "result"])
+        for row in passed:
+            gene, ec = row["gene_id"], row["ec"]
+            if gene not in targets or not 0.4 <= row["score"] <= 0.8:
+                raise ValueError("Invalid prescore handoff")
+            if ec not in options:
+                options[ec] = db.execute(
+                    "SELECT reaction_id,basis FROM ec_specific WHERE ec=? ORDER BY reaction_id",
+                    (ec,)).fetchall()
+            base = [gene, ec, row["score"], ";".join(row["sources"])]
+            if not options[ec]:
+                gap = db.execute("SELECT reason FROM ec_gap WHERE ec=?", (ec,)).fetchone()
+                reason = gap[0] if gap else "no_specific_equation"
+                reasons[reason] += 1
+                writer.writerow([*base, "", "", reason])
+                continue
+            for rid, basis in options[ec]:
+                if rid not in equations:
+                    equations[rid] = _equation(db, rid)
+                links[gene, rid].append(ec)
+                writer.writerow([*base, rid, basis, "retrieved"])
+    pairs = [dict(gene_id=g, reaction_id=r, ecs=sorted(ecs))
+             for (g, r), ecs in sorted(links.items())]
+    return pairs, equations, dict(reasons)
+
+
+def _write(path, obj):
+    with path.open("x", encoding="utf-8") as handle:
+        json.dump(obj, handle, sort_keys=True, ensure_ascii=False, allow_nan=False)
+        handle.write("\n")
+
+
+def prepare_archive(work, db, reference, output, *, index_sha256, resource_root=ROOT,
+                    exclude_self=False):
+    """Check all submissions, run only EC search + scoring, publish atomically."""
+    from .agd_ec_coverage import normalize_ec_reason
+    from .function_prescore import prescore
+
+    output, work = Path(output), Path(work).resolve()
+    if os.path.lexists(output):
+        raise FileExistsError(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    targets = _targets(work)
+    with TemporaryDirectory(dir=output.parent) as temp:
+        search = Path(temp) / "plm"
+        plm = search_ec(work, reference, search, targets=targets,
+                        resource_root=resource_root, exclude_self=exclude_self)
+        result = Path(temp) / "result"
+        passed = prescore(work, search, result, targets=set(targets),
+                          reference_sha256=reference.manifest["reference_sha256"],
+                          plm_threshold=plm["threshold"], normalize=partial(normalize_ec_reason, db))
+        if targets != _targets(work):
+            raise ValueError("Direct annotation worklist changed during search")
+        for file in search.iterdir():
+            file.rename(result / file.name)
+        scores = json.loads((result / "report.json").read_text())
+        rows, equations, missing = _map(db, passed, targets, result)
+        genes = sorted({row["gene_id"] for row in rows})
+        # Hash the logical evidence, not Excel ZIP timestamps or temporary input paths.
+        scoring = {k: scores[k] for k in ("schema", "threshold", "weights", "clean_strict_threshold")}
+        scoring.update({p: file_digest(result / p) for p in
+                        ("function_scores.tsv", "protein_ec_evidence.tsv")})
+        inputs = dict(index_sha256=index_sha256, agd_sha256=dict(db.execute(
+            "SELECT key,value FROM meta"))["agd_sha256"],
+            search_sha256=content_digest(plm), prescore_sha256=content_digest(scoring),
+            mapping_sha256=file_digest(result / "ec_reaction_mapping.tsv"))
+        request = dict(schema="agd-ec-handoff-v1", inputs=inputs,
+                       sequences={gene: targets[gene] for gene in genes},
+                       reactions=equations, assignments=rows)
+        request["request_sha256"] = content_digest(request)
+        _write(result / "ezs_request.json", request)
+        mapped = len(passed) - sum(missing.values())
+        report = dict(schema="agd-ec-coverage-report-v1",
+                      status="prepared" if rows else "nothing_to_score", inference_run=False,
+                      scores=scores["counts"], threshold=scores["threshold"], search=plm["counts"],
+                      request_sha256=request["request_sha256"], inputs=inputs,
+                      mapped_gene_ec=mapped, unmapped_gene_ec=missing,
+                      distinct_mapped_genes=len(genes), distinct_reactions=len(equations),
+                      gene_reactions=len(rows), before_dedup=sum(len(r["ecs"]) for r in rows),
+                      distinct_passed_ec=len({row["ec"] for row in passed}),
+                      distinct_mapped_ec=len({ec for row in rows for ec in row["ecs"]}))
+        _write(result / "coverage_report.json", report)
+        result.rename(output)
+    return report
+
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--annotation-backend", choices=["agd"], required=True)
+    parser.add_argument("--ez-stage", action="store_true", required=True)
+    parser.add_argument("--prepare-only", action="store_true", required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--work-dir", type=Path, help="Existing three-tool + embedding archive")
+    source.add_argument("--fasta", type=Path, help="Run direct annotation on all submitted proteins")
+    parser.add_argument("--resource-root", type=Path, default=ROOT)
+    parser.add_argument("--index", type=Path, required=True, help="Verified AGD EC coverage release")
+    parser.add_argument("--ec-reference", type=Path)
+    parser.add_argument("--exclude-self", action="store_true", help="Exclude identical PLMSearch hits")
+    parser.add_argument("--output-dir", type=Path, required=True)
+    args = parser.parse_args(argv)
+    root, out = args.resource_root.resolve(), args.output_dir.absolute()
+    if os.path.lexists(out):
+        parser.error(f"Use a new output path: {out}")
+    from .agd_ec_coverage import open_coverage
+    from .ec_reference import ECReference
+    try:
+        index_sha256 = file_digest(args.index)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with open_coverage(args.index) as db, TemporaryDirectory(dir=out.parent) as tmp:
+            ref = ECReference(args.ec_reference or root / DEFAULT_REFERENCE)
+            work = args.work_dir
+            if args.fasta is not None:
+                from .ec_fasta import prepare_fasta
+                work = Path(tmp) / "target"
+                prepare_fasta(args.fasta.resolve(strict=True), work, root)
+            stage = Path(tmp) / "output"
+            result = prepare_archive(work, db, ref, stage, index_sha256=index_sha256,
+                                     resource_root=root, exclude_self=args.exclude_self)
+            if args.fasta is not None:
+                work.rename(stage / "target")
+            if file_digest(args.index) != index_sha256:
+                raise ValueError("EC index changed during request preparation")
+            stage.rename(out)
+    except (KeyError, OSError, ValueError, RuntimeError) as exc:
+        parser.error(str(exc))
+    print(json.dumps(result, indent=2))
+    return 0
+
