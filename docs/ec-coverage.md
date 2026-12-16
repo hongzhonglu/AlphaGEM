@@ -89,6 +89,8 @@ Of the 2,038 gaps, 159 resolve by name transfer and three by additional witnesse
 covering five AGD equations. Nine original codes are deleted, 22 split and four
 end in a zero placeholder. Another 1,841 have no verified specific mapping in
 these sources. This is a negative lookup result, not a biological negative.
+The [MetaCyc cross-check](ec-metacyc.md) compares the original gaps with
+archived labels and flags disagreements between direct links and citations.
 
 The normalized projection contains 5,103 ECs and 18,091 links. Of the old links,
 17,640 retain their EC, 739 migrate (293 collapse onto an equivalent link),
