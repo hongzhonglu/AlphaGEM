@@ -9,8 +9,10 @@ from collections import Counter
 from hashlib import sha256
 import json
 import math
+import os
 from pathlib import Path
 import re
+import sys
 import tempfile
 import warnings
 
@@ -56,8 +58,24 @@ def _parse_gpr(text, target_genes):
     return rule
 
 
-def _apply_one(model, database, item, reference_model, target_genes, reference_template):
-    if not isinstance(item, dict) or item.keys() - FIELDS:
+def _check_specificity(rule, item, supported):
+    """Require positive direct evidence without rewriting the independent GPR."""
+    genes = item.get("ez_genes", sorted(rule.genes))
+    if (not isinstance(genes, list) or not genes or not all(isinstance(g, str) for g in genes)
+            or len(set(genes)) != len(genes) or not set(genes) <= rule.genes):
+        raise ValueError("invalid_ez_genes")
+    # A complete GPR can include noncatalytic subunits. If the supplied
+    # catalytic genes are removed, no untested alternative may remain active.
+    if rule.eval(set(genes)):
+        raise ValueError("uncovered_gpr_alternative")
+    if any((gene, item["reaction_id"]) not in supported for gene in genes):
+        raise ValueError("missing_ezspecificity_support")
+    return sorted(genes)
+
+
+def _apply_one(model, database, item, reference_model, target_genes, reference_template, supported):
+    allowed = FIELDS if supported is None else FIELDS | {"ez_genes"}
+    if not isinstance(item, dict) or item.keys() - allowed:
         raise ValueError("invalid_decision_fields")
     for key in ("reaction_id", "evidence_id"):
         if not isinstance(item.get(key), str) or not item[key].strip():
@@ -91,13 +109,16 @@ def _apply_one(model, database, item, reference_model, target_genes, reference_t
     if item.get("bounds") is None:
         raise ValueError("missing_model_bounds")
     rule = _parse_gpr(item.get("gpr"), target_genes)
+    details = {}
+    if supported is not None:
+        details["ez_genes"] = _check_specificity(rule, item, supported)
     reaction.gpr = rule
     model.add_reactions([reaction])
-    return dict(status="add", model_id=reaction.id, reason="complete_resolved_assignment")
+    return dict(status="add", model_id=reaction.id, reason="complete_resolved_assignment", **details)
 
 
 def apply_batch(model, database, decisions, *, reference_model=None, target_genes=None,
-                reference_template=None):
+                reference_template=None, ez_support=None):
     """Return (model copy, audit). A single conflict rolls back the batch."""
     if not isinstance(decisions, list) or not decisions:
         raise ValueError("A nonempty list of resolved AGD decisions is required")
@@ -114,7 +135,7 @@ def apply_batch(model, database, decisions, *, reference_model=None, target_gene
     audit = []
     for pos, item in enumerate(decisions):
         try:
-            row = _apply_one(changed, database, item, reference_model, targets, reference_template)
+            row = _apply_one(changed, database, item, reference_model, targets, reference_template, ez_support)
         except ValueError as exc:
             row = dict(status="conflict", reason=str(exc))
         audit.append(dict(row, index=pos, decision=item))
@@ -142,7 +163,15 @@ def _checked_object(pairs):
 
 
 def _snapshot(model):
-    return model.objective.direction, json.dumps(model_to_dict(model, sort=True), sort_keys=True)
+    # COBRA reloads integral JSON bounds as floats. Compare their exact numeric
+    # values, not the spelling of 0 vs 0.0, without rounding any coefficient.
+    data = model_to_dict(model, sort=True)
+    for reaction in data["reactions"]:
+        for key in ("lower_bound", "upper_bound"):
+            value = reaction[key]
+            if isinstance(value, float) and value.is_integer():
+                reaction[key] = int(value)
+    return model.objective.direction, json.dumps(data, sort_keys=True)
 
 
 def _target_ids(fasta):
@@ -242,7 +271,11 @@ def _check_export(original, loaded, expected_growth):
 
 
 def main(argv=None, *, as_backend=False):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    argv = sys.argv[1:] if argv is None else argv
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+                                     epilog="With --decisions, add --ez-stage --index EC.sqlite to "
+                                            "check new assignments against EZSpecificity. "
+                                            "See python -m src.agd_insertion --ez-stage --help.")
     if as_backend:
         parser.add_argument("--annotation-backend", choices=["agd"], required=True)
     parser.add_argument("--db", "--annotation-db", type=Path, required=True)
@@ -264,8 +297,24 @@ def main(argv=None, *, as_backend=False):
     parser.add_argument("--target-fasta", type=Path, help="Normalized target FASTA; required for GPRs")
     parser.add_argument("--output-dir", type=Path, required=True, help="A new directory")
     parser.add_argument("--dry-run", action="store_true", help="Audit the entire batch without exporting")
+    parser.add_argument("--ez-stage", action="store_true",
+                        help="Require EZSpecificity support for newly inserted direct assignments")
+    if "--ez-stage" in argv:
+        from .agd_ez_stage import add_scoring_arguments
+        parser.add_argument("--index", type=Path, required=True, help="Verified AGD EC extension")
+        parser.add_argument("--work-dir", type=Path,
+                            help="Saved tool outputs and FASTA (default: --from-search directory)")
+        add_scoring_arguments(parser)
     add_solver_arguments(parser)
     args = parser.parse_args(argv)
+    if args.ez_stage:
+        if not args.decisions or not (args.work_dir or args.from_search):
+            parser.error("--ez-stage requires --decisions and either --work-dir or --from-search")
+        args.work_dir = (args.work_dir or args.from_search).resolve()
+        if args.output_dir.resolve().is_relative_to(args.work_dir):
+            parser.error("Keep AGD results outside the archived tool outputs")
+        if args.model and not args.target_fasta:
+            args.target_fasta = args.work_dir / f"{args.work_dir.name}.fasta"
     if bool(args.migrate_legacy) != bool(args.legacy_sha256) or (args.restore_delta and not args.migrate_legacy):
         parser.error("Use --legacy-sha256 and optionally --restore-delta only with --migrate-legacy")
     if args.migrate_legacy:
@@ -274,7 +323,7 @@ def main(argv=None, *, as_backend=False):
             parser.error("Keep AGD results outside the preserved model archive")
         if args.model and not args.target_fasta:
             args.target_fasta = args.migrate_legacy / f"{args.migrate_legacy.name}.fasta"
-    if args.output_dir.exists():
+    if os.path.lexists(args.output_dir):
         parser.error("Output directory already exists")
     if args.from_search and args.output_dir.resolve().is_relative_to(args.from_search.resolve()):
         parser.error("Keep AGD results outside the preserved PLM search")
@@ -287,6 +336,11 @@ def main(argv=None, *, as_backend=False):
             raw = args.decisions.read_bytes()
             hashes["decisions"] = sha256(raw).hexdigest()
             decisions = json.loads(raw, object_pairs_hook=_checked_object)
+            if not isinstance(decisions, list) or not decisions:
+                raise ValueError("A nonempty list of resolved AGD decisions is required")
+            if args.ez_stage and any(not isinstance(row, dict) or row.keys() - (FIELDS | {"ez_genes"})
+                                     for row in decisions):
+                raise ValueError("--decisions requires resolved assignments, not EZSpecificity output rows")
         if args.target_fasta:
             hashes["target_fasta"] = _digest(args.target_fasta)
         if args.model:
@@ -297,6 +351,34 @@ def main(argv=None, *, as_backend=False):
     target_genes = None
     if args.target_fasta:
         target_genes = _target_ids(args.target_fasta)
+    args.output_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.output_dir.parent) as temp:
+        staged = Path(temp) / "result"
+        staged.mkdir()
+        ez_report, ez_support = None, None
+        if args.ez_stage:
+            from .agd_ez_stage import score_workdir
+            ez_dir = staged / "ezspecificity"
+            try:
+                ez_report = score_workdir(args, args.work_dir, ref.db_path, ez_dir,
+                                          target_digest=hashes["target_fasta"])
+            except (OSError, ValueError) as exc:
+                parser.error(str(exc))
+            if ez_report["status"] == "blocked":
+                staged.rename(args.output_dir)
+                print(f"EZSpecificity blocked: {ez_report['error']}", file=sys.stderr)
+                return 2
+            evidence = (ez_dir / "evidence.json").read_bytes()
+            hashes["ez_evidence"] = sha256(evidence).hexdigest()
+            ez_support = {(r["gene_id"], r["reaction_id"]) for r in json.loads(evidence)
+                          if r["status"] == "support"}
+        try:
+            return _write_batch(args, ref, hashes, draft, decisions, target_genes, staged, ez_report, ez_support)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+
+
+def _write_batch(args, ref, hashes, draft, decisions, target_genes, staged, ez_report, ez_support):
     select_solver(args.solver)
 
     def read_model(path):
@@ -308,19 +390,26 @@ def main(argv=None, *, as_backend=False):
         with tempfile.TemporaryDirectory(prefix="alphagem-agd-") as stage:
             model, draft = build_draft(ref, args.from_search, args.resource_root, Path(stage))
         if draft["target_sha256"] != hashes["target_fasta"]:
-            parser.error("Target FASTA changed during draft construction")
+            raise ValueError("Target FASTA changed during draft construction")
         lost = draft["targets_requiring_reannotation"]
         if lost:
-            parser.error(f"Cannot reuse direct annotations: {len(lost)} targets lost their last "
-                         f"reference locus. This incremental path cannot handle that change: {lost}")
+            raise ValueError(f"Cannot reuse direct annotations: {len(lost)} targets lost their last "
+                             f"reference locus. This incremental path cannot handle that change: {lost}")
     else:
         model = read_model(args.model)
     template = model if hashes.get("model") == ref.sha256 else read_sbml_model(str(ref.path))
+    if ez_report is not None:
+        # Inference can be long. Check the data behind the original digests
+        # again after reading the target, before allowing any writes.
+        if (load_reference(args.resource_root, ref.db_path, ref.name) != ref
+                or _digest(args.target_fasta) != hashes["target_fasta"]
+                or (args.model and _digest(args.model) != hashes["model"])):
+            raise ValueError("AGD model or target inputs changed during EZSpecificity scoring")
     if args.migrate_legacy:
         from .agd_archive import load_archive, migrate_archive
         if (not draft or draft["reference_sha256"] != ref.sha256 or draft["db_sha256"] != ref.db_sha256
                 or draft["target_sha256"] != hashes["target_fasta"]):
-            parser.error("Migration requires a verified target draft from this AGD release")
+            raise ValueError("Migration requires a verified target draft from this AGD release")
         _verify_migration_draft(model, draft, target_genes)
         archive = load_archive(args.migrate_legacy, args.legacy_sha256, draft)
         hashes.update({"legacy_" + k: v for k, v in archive["hashes"].items()})
@@ -330,7 +419,8 @@ def main(argv=None, *, as_backend=False):
     else:
         with AGDReactionDatabase(ref.db_path) as db:
             changed, rows = apply_batch(model, db, decisions, reference_model=ref.namespace,
-                                        reference_template=template, target_genes=target_genes)
+                                        reference_template=template, target_genes=target_genes,
+                                        ez_support=ez_support)
     failed = any(row["status"] == "conflict" for row in rows)
     if args.migrate_legacy and not any(r["status"] in {"migrated", "reuse"} for r in rows):
         failed = True
@@ -338,6 +428,8 @@ def main(argv=None, *, as_backend=False):
     report = dict(status=status, input_sha256=hashes, reference_model=ref.namespace,
                   reference_name=ref.name, template_path=str(ref.path), rows=rows, draft=draft,
                   counts=dict(Counter(r["status"] for r in rows)))
+    if ez_report is not None:
+        report["ezspecificity"] = ez_report
     if args.restore_delta and not failed:
         from .agd_archive_delta import restore_delta
         changed, report["delta"] = restore_delta(changed, template, args.migrate_legacy, target_genes, archive)
@@ -350,26 +442,22 @@ def main(argv=None, *, as_backend=False):
             changed.id = "_" + changed.id
         report["model_id"] = changed.id
         report["objective"] = _growth_check(changed)
-    args.output_dir.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=args.output_dir.parent) as temp:
-        staged = Path(temp) / "result"
-        staged.mkdir()
-        if status == "committed":
-            path = staged / "model.json"
-            save_json_model(changed, str(path))
-            if _snapshot(load_json_model(str(path))) != _snapshot(changed):
-                raise RuntimeError("COBRA JSON re-read mismatch; model not published")
-            report["model_sha256"] = _digest(path)
-            if args.restore_delta:
-                sbml = staged / "model.xml"
-                write_sbml_model(changed, str(sbml))
-                _check_export(changed, read_sbml_model(str(sbml)), report["objective"])
-                _check_export(changed, load_json_model(str(path)), report["objective"])
-                report["sbml_sha256"] = _digest(sbml)
-        (staged / "audit.json").write_text(
-            json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8"
-        )
-        staged.rename(args.output_dir)
+    if status == "committed":
+        path = staged / "model.json"
+        save_json_model(changed, str(path))
+        if _snapshot(load_json_model(str(path))) != _snapshot(changed):
+            raise RuntimeError("COBRA JSON re-read mismatch; model not published")
+        report["model_sha256"] = _digest(path)
+        if args.restore_delta:
+            sbml = staged / "model.xml"
+            write_sbml_model(changed, str(sbml))
+            _check_export(changed, read_sbml_model(str(sbml)), report["objective"])
+            _check_export(changed, load_json_model(str(path)), report["objective"])
+            report["sbml_sha256"] = _digest(sbml)
+    (staged / "audit.json").write_text(
+        json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+    )
+    staged.rename(args.output_dir)
     print(f"AGD {status}: {len(rows)} decision(s), see {args.output_dir / 'audit.json'}")
     return 1 if failed else 0
 

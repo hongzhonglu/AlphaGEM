@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import sys
 
 import cobra
 from cobra.io import model_to_dict
@@ -33,6 +34,9 @@ def db(tmp_path):
                               upper_bound REAL, annotations TEXT);
         CREATE TABLE metabolite(id TEXT, name TEXT, formula TEXT, charge REAL, annotations TEXT);
         CREATE TABLE reaction_term(reaction_id TEXT, slot INT, metabolite_id TEXT, role INT, coefficient TEXT);
+        CREATE TABLE reference_metabolite(model,source_id,metabolite_id,level);
+        CREATE TABLE reference_reaction(model,source_id,reaction_id,level);
+        INSERT INTO reference_reaction VALUES ('test','prior','other','previous_accepted_reference_link');
     """)
     for index, mid in enumerate(("AGDm_001", "AGDm_002")):
         sql.execute("INSERT INTO metabolite VALUES (?, ?, 'C2H6O', 0, ?)",
@@ -99,6 +103,89 @@ def test_rollback_on_conflict(model, db):
     result, report = apply_batch(model, db, [DECISION, dict(DECISION, gpr="g3")], target_genes=GENES)
     assert [r["status"] for r in report] == ["rolled_back", "conflict"]
     assert model_to_dict(result) == model_to_dict(model)
+
+
+@pytest.mark.parametrize("other", [("g3", RID), ("g2", "AGDr_002")])
+def test_ez_support_requires_exact_gene_reaction_pairs(model, db, other):
+    same, audit = apply_batch(model, db, [DECISION], target_genes=GENES, ez_support={("g1", RID), other})
+    assert audit[0]["status"] == "conflict" and audit[0]["reason"] == "missing_ezspecificity_support"
+    assert model_to_dict(same) == model_to_dict(model)
+
+
+def test_ez_subset_must_cover_each_alternative_without_rewriting_the_rule(model, db):
+    decision = dict(DECISION, gpr="(g1 and g2) or g3", ez_genes=["g1"])
+    support = {("g1", RID), ("g3", RID)}
+    same, audit = apply_batch(model, db, [decision], target_genes=GENES, ez_support=support)
+    assert audit[0]["reason"] == "uncovered_gpr_alternative"
+    assert model_to_dict(same) == model_to_dict(model)
+
+    covered = dict(decision, ez_genes=["g1", "g3"])
+    inserted, audit = apply_batch(model, db, [covered], target_genes=GENES, ez_support=support)
+    assert audit[0]["status"] == "add" and audit[0]["ez_genes"] == ["g1", "g3"]
+    assert inserted.reactions.get_by_id("AGDr_001_c").gene_reaction_rule == decision["gpr"]
+
+
+def test_ez_support_neither_removes_nor_extends_existing_gpr(model, db):
+    existing, _ = apply_batch(model, db, [DECISION], target_genes=GENES)
+    before = model_to_dict(existing)
+    same, audit = apply_batch(existing, db, [DECISION], target_genes=GENES, ez_support=set())
+    assert audit[0]["status"] == "reuse" and model_to_dict(same) == before
+    extended = dict(DECISION, gpr="(g1 and g2) or g3")
+    same, audit = apply_batch(existing, db, [extended], target_genes=GENES,
+                              ez_support={(gene, RID) for gene in GENES})
+    assert audit[0]["reason"] == "existing_gpr_protected" and model_to_dict(same) == before
+
+
+def test_ez_cli_uses_final_votes_not_raw_scores(model, db, tmp_path, monkeypatch):
+    """Exercise CLI routing, new approvals, rejected votes and atomic export."""
+    import AlphaGEM
+    from src import agd_ez_stage as stage, agd_insertion as writer
+    from src.agd_references import AGDReference
+
+    work = tmp_path / "test"
+    work.mkdir()
+    fasta = work / "test.fasta"
+    fasta.write_text(">sp|g1|g1\nMNA\n")
+    decisions = tmp_path / "resolved.json"
+    decisions.write_text(json.dumps([dict(DECISION, gpr="g1")]))
+    target, template = tmp_path / "draft.json", tmp_path / "ref.xml"
+    cobra.io.save_json_model(model, str(target))
+    cobra.io.write_sbml_model(model, str(template))
+    database = tmp_path / "db.sqlite"
+    ref = AGDReference("test", "test", template, writer._digest(template), database, writer._digest(database))
+    (tmp_path / "audit.json").write_text(json.dumps(dict(
+        status="committed", model_sha256=writer._digest(target), reference_model=ref.namespace,
+        input_sha256=dict(template=ref.sha256, db=ref.db_sha256, target_fasta=writer._digest(fasta)))))
+    monkeypatch.setattr(writer, "load_reference", lambda *args: ref)
+    monkeypatch.setattr(writer, "select_solver", lambda *args: None)
+
+    def score(args, directory, master, output, *, target_digest):
+        assert directory == work and master == database and target_digest == writer._digest(fasta)
+        assert args.specificity_threshold == 0.44
+        output.mkdir()
+        if args.ez_features:
+            return {"status": "blocked", "error": "no features"}
+        vote = "support" if 0.4 >= args.ensemble_threshold else "reject"
+        (output / "evidence.json").write_text(json.dumps([
+            dict(gene_id="g1", reaction_id=RID, score=0.4, status=vote)]))
+        return {"status": "scored", "threshold": args.specificity_threshold}
+
+    monkeypatch.setattr(stage, "score_workdir", score)
+    base = ["AlphaGEM.py", "--annotation-backend", "agd", "--ez-stage", "--db", str(database),
+            "--decisions", str(decisions), "--model", str(target), "--reference-model", "test",
+            "--index", "ec.sqlite", "--work-dir", str(work)]
+    for code, extra in [(0, []), (1, ["--ensemble-threshold", "0.5"]), (2, ["--ez-features", "absent"])]:
+        out = tmp_path / str(code)
+        monkeypatch.setattr(sys, "argv", base + ["--output-dir", str(out)] + extra)
+        with pytest.raises(SystemExit) as result:
+            AlphaGEM.main()
+        assert result.value.code == code
+        assert (out / "model.json").exists() == (code == 0)
+        assert (out / "audit.json").exists() == (code != 2)
+    accepted = json.loads((tmp_path / "0/audit.json").read_text())
+    assert accepted["rows"][0]["ez_genes"] == ["g1"]
+    rejected = json.loads((tmp_path / "1/audit.json").read_text())
+    assert rejected["rows"][0]["reason"] == "missing_ezspecificity_support"
 
 
 def test_unresolved_duplicate_is_not_added(model, db):

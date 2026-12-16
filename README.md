@@ -188,8 +188,17 @@ Usage:
     resolved assignments or `--migrate-legacy` with `--legacy-sha256` to
     check an archived target. Optional `--restore-delta` restores verified
     historical gapfill additions and checks both JSON and SBML exports.
-    This mode requires existing evidence; it does not run a new FASTA or
-    EZSpecificity prediction. The `database` backend does not select AGD.
+    Migration and insertion require existing evidence. The `database` backend
+    does not select AGD. For incremental direct annotation use
+    [`--annotation-backend agd --ez-stage`](docs/agd-ez-stage.md) with
+    `--work-dir`, `--index` and `--output-dir`. The default EZSpecificity
+    root is `tools/EZSpecificity`; the prepared target features default to
+    `<work-dir>/ezspecificity/features`. No feature pack means a blocked run
+    (exit 2), unless reusing a verified complete score batch. Without
+    `--decisions`, scoring produces direct evidence only. Add `--ez-stage`
+    and `--index` to a [resolved AGD write](docs/agd-insertion.md#check-new-assignments-with-ezspecificity)
+    to require that evidence before inserting new reactions. The writer
+    still requires independent GPR, site and interval evidence.
     See [AGD structure index and EZSpecificity](docs/agd-specificity.md)
     for direct and inherited EC lookup, the public inference check and
     archived target coverage diagnostic. The optional concrete reaction
@@ -198,7 +207,8 @@ Usage:
     equations, optionally restricted by `--parent-rhea 15177`.
   - **--ensemble-threshold**: Minimum combined evidence score (default `0.4`, range 0–0.8).
   - **--annotation-db**: SQLite database for the selected backend. **--specificity-scores**: score JSON for the experimental `database` backend only.
-  - **--specificity-threshold**, **--specificity-margin**: Experimental pair score and ranking margin (defaults `0.8` and `0.1`, not calibrated probabilities).
+  - **--specificity-threshold**: Minimum uncalibrated score, inclusive. Default `0.44` for AGD `--ez-stage` (based on the public fold-0 subset); `0.8` for the separate `database` backend. The AGD stage tests each distinguishable reaction independently, then applies `--ensemble-threshold`. Use `--reuse-from` to reapply thresholds to an identical, completed AGD run.
+  - **--specificity-margin**: Ranking margin for the experimental `database` backend only (default `0.1`).
   - **--mode**: Workflow mode. Default: `structure_alignment`. Choices: `structure_alignment`, `plmsearch`
   - **--plm-threshold**, **--plm-score**: PLMSearch homolog score, fraction from 0 to 1. Default: `0.8`.
   - **--plm-coverage**: Minimum pairwise BLAST alignment coverage of both proteins in a PLM candidate. Default: `0.5`.
