@@ -287,6 +287,30 @@ class AGDReactionDatabase:
         )
         return [dict(row, annotation_only=bool(row["annotation_only"])) for row in rows]
 
+    def find_generic_instances(self, *, parent_id=None, ec=None):
+        """List inherited annotations, including links to reused native equations.
+
+        A reused reaction can be open, but the *link* is annotation-only.
+        This query does not add inherited evidence to ordinary model lookups.
+        """
+        if not self._has_table("generic_instance"):
+            raise ValueError("Expected a generic-annotation AGD snapshot")
+        if not parent_id and not ec:
+            raise ValueError("Supply a parent AGD ID or a complete EC number")
+        if ec is not None and not re.fullmatch(r"[1-7]\.\d+\.\d+\.\d+", ec):
+            raise ValueError(f"Expected a complete EC number: {ec}")
+        clauses, args = [], []
+        if parent_id is not None:
+            clauses.append("parent_id=?")
+            args.append(parent_id)
+        if ec is not None:
+            clauses.append("ec=?")
+            args.append(ec)
+        rows = self.db.execute(
+            "SELECT * FROM generic_lookup WHERE " + " AND ".join(clauses) +
+            " ORDER BY parent_id,child_id,ec", args)
+        return [dict(r, proof=json.loads(r["proof"])) for r in rows]
+
     def organic_source(self, source_id):
         """Return the frozen source record and any organic, metabolic or citation IDs."""
         if not self._has_table("organic_catalogue_source"):

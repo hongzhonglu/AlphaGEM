@@ -210,6 +210,7 @@ Usage:
     The [EC reference builder](docs/ec-reference.md) accepts `--previous-reference DIR`
     to reuse verified vectors for identical sequences when updating the snapshot.
   - [EC preparation](docs/ec-handoff.md): `--annotation-backend agd --ez-stage --prepare-only` accepts `--work-dir` or `--fasta`. Only a gene and normalized EC with at least 0.4 source support can retrieve concrete AGD reactions. This mode performs no EZSpecificity inference.
+  - [AGD formula audit and generic annotations](docs/agd-formula.md): `python -m src.agd_formula_release` builds a separate database snapshot with traceable R substitutions, inherited EC annotations and closed reaction exports.
   - **--annotation-db**: SQLite database for the selected backend. **--specificity-scores**: score JSON for the experimental `database` backend only.
   - **--specificity-threshold**: Minimum uncalibrated score, inclusive. Default `0.44` for AGD `--ez-stage` (based on the public fold-0 subset); `0.8` for the separate `database` backend. The AGD stage tests each distinguishable reaction independently, then applies `--ensemble-threshold`. Use `--reuse-from` to reapply thresholds to an identical, completed AGD run.
   - **--specificity-margin**: Ranking margin for the experimental `database` backend only (default `0.1`).
