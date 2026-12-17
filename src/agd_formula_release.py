@@ -90,13 +90,14 @@ def _add_child(db, rid, terms, parents, ecs):
                        ((rid, ec, parent) for ec in sorted(parents[parent])))
 
 
-def _materialize(db, stage):
-    engine = Expansion(db, stage)
+def _materialize(db, stage, engine=None):
+    engine = engine or Expansion(db, stage)
     db.executescript(_SCHEMA)
     start = int(db.execute("SELECT max(id) FROM reaction").fetchone()[0].split("_")[1])
-    generated, by_child, links = {}, defaultdict(dict), []
+    generated = dict(getattr(engine, "reserved", {}))
+    by_child, links = defaultdict(dict), []
     counts = Counter()
-    for parent in _rows(stage / "trace/missing_reactions.tsv"):
+    for parent in _rows(getattr(engine, "parents_path", stage / "trace/missing_reactions.tsv")):
         pid = parent["reaction_id"]
         if "R" in parent["causes"].split("+"):
             db.execute("""UPDATE reaction SET annotations=json_set(annotations,
@@ -119,10 +120,16 @@ def _materialize(db, stage):
                 origin = "derived_closed"
             by_child[child][pid] = set(filter(None, parent["ec"].split(";")))
             alignment = _alignment(engine.graphs, terms, engine.terms[child])
-            links.append((pid, child, origin, json.dumps(
-                dict(substitutions=proof, alignment=alignment), sort_keys=True)))
+            evidence = dict(substitutions=proof, alignment=alignment)
+            if hasattr(engine, "proof"):
+                evidence.update(engine.proof(pid))
+            links.append((pid, child, origin, json.dumps(evidence, sort_keys=True)))
     for child in generated.values():
         parents = by_child[child]
+        if not parents:
+            if child in getattr(engine, "reserved", {}).values():
+                continue
+            raise ValueError(f"Lost prior derived equation: {child}")
         _add_child(db, child, engine.terms[child], parents, set.union(*parents.values()))
     db.executemany("INSERT INTO generic_instance VALUES (?,?,?,?)", links)
     db.executemany("INSERT INTO generic_ec VALUES (?,?,?)", (
@@ -164,7 +171,7 @@ def _reports(db, stage):
     return report
 
 
-def publish(original, stage):
+def publish(original, stage, *, engine_type=None):
     master = stage / "alphagem_master.sqlite"
     if master.exists():
         raise FileExistsError(master)
@@ -172,7 +179,10 @@ def publish(original, stage):
     with closing(sqlite3.connect(master)) as db:
         db.execute("PRAGMA foreign_keys=ON")
         with db:
-            result = {"outcomes": _materialize(db, stage)}
+            engine = engine_type(db, stage) if engine_type else None
+            result = {"outcomes": _materialize(db, stage, engine)}
+            if engine:
+                result["recovery"] = engine.finalize(db)
         if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
             raise ValueError("Generic release failed integrity_check")
         result["annotation"] = _reports(db, stage)

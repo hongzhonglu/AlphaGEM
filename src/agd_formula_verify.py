@@ -127,9 +127,18 @@ def _graph(formula, charge, annotations):
     if actual != stated:
         return None
     smiles = Chem.MolToSmiles(mol, isomericSmiles=True)
-    if any(s.specified != Chem.StereoSpecified.Specified
-           for s in Chem.FindPotentialStereo(Chem.MolFromSmiles(smiles))):
-        return None
+    canonical = Chem.MolFromSmiles(smiles)
+    for site in Chem.FindPotentialStereo(canonical):
+        if site.specified == Chem.StereoSpecified.Specified:
+            continue
+        if site.type != Chem.StereoType.Atom_Tetrahedral:
+            return None
+        # Independently match a pair of terminal oxygens related by resonance.
+        centers = {match[1] for query in ("[O-;D1]-[P+0;D4;v5]=[O+0;D1]",
+                                         "[O-;D1]-[S+0;D4;v6]=[O+0;D1]")
+                   for match in canonical.GetSubstructMatches(Chem.MolFromSmarts(query))}
+        if site.centeredOn not in centers:
+            return None
     actual["charge"] = Chem.GetFormalCharge(mol)
     return smiles, actual
 

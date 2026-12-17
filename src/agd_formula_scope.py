@@ -9,7 +9,7 @@ from functools import lru_cache
 import re
 from typing import NamedTuple
 
-from rdkit import Chem
+from rdkit import Chem, rdBase
 
 
 _CARBOXYL = Chem.MolFromSmarts("[#6]-[CX3](=[OX1])[OX2H1,OX1-]")
@@ -73,6 +73,32 @@ def _name(source_name):
     return re.sub("^(?:a|an) ", "", words).removesuffix("s")
 
 
+def _amino_identity(mol):
+    # Compare entire single-residue structures, not just an alpha-amino motif.
+    # Ignore only InChI's proton count layer, retaining stereo and isotope layers.
+    with rdBase.BlockLogs():
+        return re.sub(r"/p[+-]\d+", "", Chem.MolToInchi(mol))
+
+
+@lru_cache(None)
+def _standard_amino_acids():
+    identities = {_amino_identity(Chem.MolFromSequence(c)) for c in "ACDEFGHIKLMNPQRSTVWY"}
+    if "" in identities or len(identities) != 20:
+        raise ValueError("Could not verify the 20 standard single-residue graphs")
+    return identities
+
+
+@lru_cache(None)
+def _is_standard_amino_acid(smiles):
+    return _amino_identity(Chem.MolFromSmiles(smiles)) in _standard_amino_acids()
+
+
+@lru_cache(None)
+def _free_phosphate(piece):
+    """A phosphate chain can extend to another P, but not to a second organic arm."""
+    return all(a.GetAtomicNum() in {0, 8, 15} for a in Chem.MolFromSmiles(piece).GetAtoms())
+
+
 def scope_conflict(source_name: str, pattern: str, smiles: str, fragments: tuple[str, ...],
                    site_atoms: tuple[int, ...] = ()) -> str:
     """Return a contradiction code or ''. Fragments have one dummy apiece.
@@ -89,6 +115,15 @@ def scope_conflict(source_name: str, pattern: str, smiles: str, fragments: tuple
         return "scope_unverified_protein_or_carrier"
     if _RNA_CONTEXT.search(name):
         return "scope_unverified_rna_context"
+    if name in ("amino acids 20", "amino acid 20") and not _is_standard_amino_acid(smiles):
+        return "scope_not_standard_amino_acid"
+    if "short chain fatty alcohol" in name:
+        # Conservative short-chain scope: acyclic aliphatic C1-C6 monohydric alcohols.
+        atoms = list(Chem.MolFromSmiles(smiles).GetAtoms())
+        if (sum(a.GetAtomicNum() == 6 for a in atoms) > 6
+                or sum(a.GetAtomicNum() == 8 for a in atoms) != 1
+                or any(a.IsInRing() or a.GetAtomicNum() not in {6, 8} for a in atoms)):
+            return "scope_not_short_chain_fatty_alcohol"
     if "long chain" in name or "lipid hydroperoxide" in name:
         mol = Chem.MolFromSmiles(smiles)
         chains = mol.GetSubstructMatches(_CHAIN, maxMatches=0)
@@ -103,6 +138,14 @@ def scope_conflict(source_name: str, pattern: str, smiles: str, fragments: tuple
         # Permit C-glycosides as well as N-glycosides; free ribose is neither.
         if not any(a.GetAtomicNum() == 7 and a.IsInRing() for a in Chem.MolFromSmiles(smiles).GetAtoms()):
             return "scope_missing_nucleobase"
+        if name == "nucleotide":
+            # CoA derivatives contain the ribose/adenine motif but their
+            # phosphate is conjugated through to the pantetheine arm.
+            phosphates = [p for p in fragments if _end(p).element == 15]
+            if not phosphates and "P" not in pattern:
+                return "scope_missing_nucleotide_phosphate"
+            if not all(_free_phosphate(p) for p in phosphates):
+                return "scope_conjugated_nucleotide_phosphate"
     if "halo" in name and ("haloalkane" in name or "haloacid" in name or
                            "haloacetate" in name or "halobenzoate" in name):
         if not _HALOGENS.intersection(fragments):
@@ -129,6 +172,10 @@ def scope_conflict(source_name: str, pattern: str, smiles: str, fragments: tuple
         return "scope_not_organic_nitrile"
     if pattern == "*OO" and not organic:
         return "scope_not_organic_hydroperoxide"
+    if pattern.startswith("*C(=O)S") and "acyl coa" in name and not carbon:
+        return "scope_not_acyl_coa"
+    if pattern in ("*C(=O)C(=O)[O-]", "*C(=O)C(=O)O") and "oxo" in name and not carbon:
+        return "scope_not_alpha_keto_acid"
     if "alkyl" in name and ("glycer" in name or "o alkyl" in name or "s alkyl" in name):
         # R-O-glycerol must not be a new ester. A different R can legitimately
         # be attached to a carbonyl on the same glycerol.
@@ -148,7 +195,7 @@ def scope_conflict(source_name: str, pattern: str, smiles: str, fragments: tuple
             return "scope_not_benzylic_alcohol"
     if pattern in ("*CO", "*C(*)O") and "alcohol" in name and not carbon:
         return "scope_wrong_alcohol_substitution"
-    if pattern == "*C=O" and "aldehyde" in name:
+    if pattern == "*C=O" and ("aldehyde" in name or name == "rcho"):
         if not carbon:
             return "scope_not_aldehyde"
         if "aryl" in name and not ends[0].aryl:
