@@ -1,5 +1,62 @@
 # AGD: closed R-derived annotations
 
+## R4: find independently open equations for unresolved originals
+
+Use the frozen R3 release and unchanged v2.7 inputs, including the archived
+EC scores from all 18 workspaces and the pilot. Write to a new directory:
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_evidence_rescue \
+    --resource-root . --base outputs/agd-formula-recovery-20261217/AGD-v2.7-R3 \
+    --output outputs/agd-evidence-rescue-20261217/AGD-v2.7-R4
+```
+
+The cohort is the intersection of the 18,062 original missing-composition
+reactions with R3 records lacking children. This excludes unrelated hidden R
+cases. The builder verifies the R3 manifest, original source trace and archived
+local-model routing receipts. These receipts describe original search priorities;
+they are not biological evidence for any substitution.
+
+- `rescue_decision` gives one result per original. `rescue_check` preserves
+  success and failure details for each search. `rescue_link` deduplicates
+  (original, target), keeping all proofs in `rescue_evidence`. Original
+  reactions, closure, EC evidence, R3 relationships and the production EC
+  index remain intact. Existing AGD IDs are reused.
+- Only an approved Rhea parent/child edge with a complete equation, a verified
+  source projection and ChEBI class paths is an `authority_instance`.
+  This is a chemical family relation, not permission to assign the parent EC.
+  Fixed-slot, signed acyl-fragment, or curated redox-pair matches and ChEBI
+  transport specializations are independent alternatives. A new electron
+  carrier can change energy coupling. Do not substitute it in a species model
+  on the strength of the link alone.
+- The archive search checks MNX 4.5 and archived KEGG/MetaCyc equations,
+  flagging the same upstream source. Exact coefficients and relative
+  compartments are compared up to whole-column scaling and reversal.
+  A missing stereo designation may be narrowed in an independently supported
+  alternative, never reversed. No missing acyl chain is synthesized. An
+  ACP abbreviation can supply its explicit sulfur-bound fragment, but no
+  formula or activity is inferred for the carrier itself.
+
+```python
+from src.agd_reaction_database import AGDReactionDatabase
+
+with AGDReactionDatabase("outputs/agd-evidence-rescue-20261217/AGD-v2.7-R4/alphagem_master.sqlite") as db:
+    family = db.find_rescues("AGDr_0040161")
+    all_links = db.find_rescues("AGDr_0040161", include_alternatives=True)
+    for hit in all_links:
+        print(hit["relation"], hit["methods"], hit["reaction_id"], hit["ec"])
+```
+
+Use the target ID with `prepare_for_model` only after assigning actual model
+sites and establishing the target's own evidence. An empty list means no
+match under the requested filter. An unknown parent raises `KeyError`.
+`open_catalogue/` contains separate metabolic and transport COBRA JSON/TXT
+catalogues of distinct open targets. Each target passes add and reuse with
+one connected participant, structure, balance, duplicate and reload checks.
+These catalogues have abstract sites, no assigned genes or organism objective.
+`archives.csv` and `pilot100.csv` measure which targets the **unchanged**
+production EC index already retrieved. They do not assess growth or EZS.
+
 ## R3: recover and audit the R2 backlog
 
 Run the recovery command on the frozen R2 release (built at `4a71c3c`).

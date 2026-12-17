@@ -311,6 +311,29 @@ class AGDReactionDatabase:
             " ORDER BY parent_id,child_id,ec", args)
         return [dict(r, proof=json.loads(r["proof"])) for r in rows]
 
+    def find_rescues(self, parent_id, *, include_alternatives=False):
+        """Return distinct open R4 targets, without transferring parent annotations.
+
+        Only explicit authority family links are returned by default. Alternate
+        chemistry (including changed electron carriers) must be opted into.
+        Supply the selected target's own ID and model sites to prepare_for_model.
+        """
+        if not self._has_table("rescue_decision"):
+            raise ValueError("Expected an AGD rescue snapshot")
+        if not self.db.execute("SELECT 1 FROM rescue_decision WHERE parent_id=?", (parent_id,)).fetchone():
+            raise KeyError(parent_id)
+        return [dict(row, methods=json.loads(row["methods"]), ec=json.loads(row["ec"]))
+                for row in self.db.execute("""
+            SELECT l.child_id AS reaction_id,l.relation,l.methods,r.partition,r.name,
+                   r.lower_bound,r.upper_bound,
+                   (SELECT json_group_array(accession) FROM reaction_accession
+                    WHERE reaction_id=l.child_id AND namespace='ec') AS ec
+            FROM rescue_link l JOIN reaction r ON l.child_id=r.id
+            WHERE l.parent_id=? AND (? OR l.relation='authority_instance')
+              AND (r.lower_bound<>0 OR r.upper_bound<>0)
+              AND NOT coalesce(json_extract(r.annotations,'$.annotation_only'),0)
+            ORDER BY l.child_id""", (parent_id, include_alternatives))]
+
     def organic_source(self, source_id):
         """Return the frozen source record and any organic, metabolic or citation IDs."""
         if not self._has_table("organic_catalogue_source"):
