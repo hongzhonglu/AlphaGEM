@@ -1,5 +1,76 @@
 # AGD: closed R-derived annotations
 
+## R5: model pool and family evidence
+
+Build into a new directory with R3/R4 and their archived inputs available:
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_family_retention \
+    --resource-root . --r3 outputs/agd-formula-recovery-20261217/AGD-v2.7-R3 \
+    --r4 outputs/agd-evidence-rescue-20261217/AGD-v2.7-R4 \
+    --output outputs/agd-family-retention-20261217/AGD-v2.7-R5
+```
+
+The build checks the frozen releases, including every inherited table, the
+old term ledger and constraints. It publishes a separate master and manifest
+after reloading the exports. It uses the stored EC scores; no species model
+or embeddings are regenerated. It does not switch the production database.
+
+- **Selection:** `全库逐条去留.csv` and `retention` give a decision for each of
+  the 84,620 input IDs. `retention_pool` selects open, balanced, nonzero
+  equations with no repeated molecular graph at one role. Strict graph quality
+  is separate: incomplete stereochemistry can suffice for stoichiometry, not
+  for assigning a unique substrate. Missing composition, failed balance,
+  annotation-only, closed, degenerate and ambiguous records stay out.
+- **Export:** `pool_matrix` and `open_pool/` give 27,796 metabolic and 8,722
+  transport columns. `pool_alias` preserves 17 other open IDs whose signed
+  coefficients, metabolite IDs, roles and bounds are identical. Representatives
+  prefer an indexed ID, then an ID with its own EC, then lexical order.
+  EC lists remain specific to each ID. JSON and TXT are COBRA reaction pools
+  with relative roles, not species compartments, GPRs, a medium or an objective.
+- **Fatty chains:** `inventory/` includes documented free acids, their anions
+  and derivatives. `fatty_compound` preserves structures and provenance. For
+  the paired single-chain route, at least one slot must be a free acid or
+  acyl-CoA template. Require a witnessed C4+ linear chain and both molecular
+  endpoints, preserving double-bond positions and E/Z geometry. Operational
+  short, medium, long, very long and ultra-long limits are C4–6, C7–12,
+  C13–21, C22+ and C28+, respectively, subject to the original graph.
+  Recheck both cuts, explicit spacers, acceptor stereochemistry, proton edits
+  within the same role, and full rational stoichiometry. Transport cannot
+  change the ionization of the transported acid. Complex transformations that
+  fail the intact acceptor or phosphate-transfer check remain unsupported.
+  No arbitrary chains are appended. Multi-chain and chain-changing chemistry
+  are outside this expansion rule.
+- **Evidence:** `脂肪酸具体实例.csv` and `fatty_lookup` link parent and child
+  with separate EC fields. A link is a structural match, never an enzyme
+  assignment. `FAr_` equations are outside the flux table. `fatty_collision`
+  records reversible protonation differences with the corresponding native
+  column and local protons. Use only independently open native equations with
+  their own evidence. `direct_link` separately checks specific Rhea originals
+  without requiring a generic parent edge, including ChEBI, stereochemistry
+  and stoichiometric projection.
+- **Protein states:** `protein/mean.json` records equal weighting of distinct
+  standard sequences in the 2026_04 EC reference, as polymer residues plus
+  terminal water. The display proxy is not a measured protein or holoenzyme.
+  All 18,062 incomplete originals are screened. Only a matched carrier in one
+  role with verified state differences and balanced fixed compounds passes.
+  Unknown common charge and backbone cancel within that equation only. Exact
+  rational means are checked alongside symbolic cancellation. See
+  `蛋白状态条件保留.csv`, `protein_equation` and `protein_decision`.
+- **Comparison:** `剩余缺口分类.csv` is restricted to the 15,083 unresolved R4
+  rows. `regression/` compares existing EC retrieval by ID and by matrix column
+  across the 18 archives and 100 cases. It does not assess enzyme activity,
+  substrate specificity or growth.
+
+```python
+from src.agd_reaction_database import AGDReactionDatabase
+
+with AGDReactionDatabase("outputs/agd-family-retention-20261217/AGD-v2.7-R5/alphagem_master.sqlite") as db:
+    print(db.retention_status("AGDr_0039476"))
+    for r in db.find_fatty_instances("AGDr_0039476", label="C18:1(9Z)"):
+        print(r["equation_id"], r["kind"], r["source_ec"], r["own_ec"])
+```
+
 ## R4: find independently open equations for unresolved originals
 
 Use the frozen R3 release and unchanged v2.7 inputs, including the archived
