@@ -74,3 +74,37 @@ def test_ether_site_cannot_be_an_ester_on_the_same_glycerol():
 
 def test_free_ribose_is_not_a_nucleoside():
     assert scope_conflict("Nucleoside", "*C1OC(CO)C(O)C1O", "OC1OC(CO)C(O)C1O", ("*O",))
+
+
+@pytest.mark.parametrize("smiles,allowed", [
+    ("C[C@H](N)C(=O)O", True),                    # L-alanine
+    ("C[C@H]([NH3+])C(=O)[O-]", True),           # same residue, zwitterion
+    ("C[C@@H]([NH3+])C(=O)[O-]", False),         # D-alanine
+    ("CC([NH3+])C(=O)[O-]", False),              # unspecified stereochemistry
+    ("CC(=O)NCCCC[C@H]([NH3+])C(=O)[O-]", False),  # N6-acetyl-L-lysine
+    ("NCCCC[C@H]([NH3+])C(=O)[O-]", True),       # L-lysine
+    ("C[C@@H](O)[C@H]([NH3+])C(=O)[O-]", True),
+    ("C[C@H](O)[C@H]([NH3+])C(=O)[O-]", False),  # allo-threonine
+])
+def test_standard_amino_group_uses_the_entire_residue(smiles, allowed):
+    veto = scope_conflict("Amino-Acids-20", "*[C@H]([NH3+])C(=O)[O-]", smiles, ("*C",))
+    assert bool(veto) != allowed
+
+
+def test_nucleotide_phosphate_must_not_be_a_carrier_link():
+    sugar = "OC[C@H]1O[C@@H](n2cnc3c(N)ncnc32)[C@H](O)[C@@H]1O"
+    for chain, allowed in (("OP(=O)(O)", True), ("OP(=O)(O)OP(=O)(O)", True),
+                           ("CCOP(=O)(O)OP(=O)(O)", False)):
+        veto = scope_conflict("Nucleotides", "*" + sugar, chain + sugar, (chain + "*",))
+        assert bool(veto) != allowed
+
+
+@pytest.mark.parametrize("name,core,target,piece", [
+    ("RCHO", "*C=O", "O=CN", "*N"),
+    ("2-Oxo-carboxylates", "*C(=O)C(=O)[O-]", "NC(=O)NC(=O)C(=O)[O-]", "*NC(N)=O"),
+    ("2-Oxo acid", "*C(=O)C(=O)O", "OC(=O)C(=O)O", "*O"),
+    ("Acyl-CoA", "*C(=O)SCC", "NC(=O)SCC", "*N"),
+    ("a short-chain fatty alcohol", "*CCCO", "CCCCCCCCCCCCCCCCO", "*CCCCCCCCCCCCC"),
+])
+def test_group_specific_vetoes(name, core, target, piece):
+    assert scope_conflict(name, core, target, (piece,))

@@ -1,5 +1,53 @@
 # AGD: closed R-derived annotations
 
+## R3: recover and audit the R2 backlog
+
+Run the recovery command on the frozen R2 release (built at `4a71c3c`).
+Do not regenerate the R2 input with newer chemistry rules. Supply an empty
+destination **path that does not yet exist**:
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_formula_recovery \
+    --resource-root . --base outputs/agd-generic-ec-20261217/AGD-v2.7-R2 \
+    --output outputs/agd-formula-recovery-20261217/AGD-v2.7-R3 --threads 6
+```
+
+In addition to the archives below, the audit uses the pinned ModelSEED Git
+tree and structure reports, MetaNetX 4.5, Rhea 143, ChEBI, and the frozen
+`outputs/ec-v2-20261216/coverage/ec.sqlite` to check existing coverage.
+The earlier local model receipts are replayed for source search priority,
+not reused as verdicts about structures. New checks use deterministic
+evidence; the release requires no new embeddings, model build or EZS run.
+
+- The original 18,062 composition gaps are retained as a fixed cohort.
+  Search for hidden R slots even when the adopted formula is nonempty.
+  Reuse frozen cuts; search newly recovered graphs and templates exhaustively.
+  Never replace a missing chemical identity on a name or formula alone.
+- A terminal, unlabelled =O and [O-] related by resonance do not define a
+  stereocenter at tetrahedral P(V) or S(VI). Other missing stereochemistry
+  still blocks the molecule. An explicit optional phosphate requires both
+  the phosphorylated and free forms in AGD. A hydrogen cannot fill a
+  wildcard by default. Keep equivalent carbon anchors through aromaticity
+  changes only with all fragment identities and inter-site distances intact.
+- A local proton adjustment requires signed source conservation and reversible
+  atom edits at the same site. A net residual is never enough. Recheck fixed
+  molecular forms and class restrictions, including whole-residue membership
+  for the standard 20 amino acids, unconjugated nucleotide phosphate chains,
+  and a conservative C1–C6 acyclic monohydric range for short-chain fatty
+  alcohols. These restrictions can miss borderline or underspecified cases.
+- `formula_alternative` records an independently supported complete equation
+  without merging the source or transferring its EC. `generic_retraction`
+  records withdrawn R2 evidence. Preserve surviving IDs and retire IDs
+  without surviving support. The independent lineage reader reconstructs
+  every substitution, local proton change, signed scale and role permutation.
+- `来源与处理逐条对照.csv` covers the 25,809 selected intake representatives.
+  `usability/反应可用性逐条审计.csv` covers the entire resulting master.
+  It distinguishes stoichiometry, bounds, transport, evidence and eligibility
+  in the **original** EC index. The derived layer is closed. An open reaction
+  in the catalogue need not carry flux in any particular organism.
+
+## Original projection and resources
+
 The v2.7 chemical formula field stores countable elements, not substituents.
 The release builder follows each missing formula to the selected source reaction,
 its compound links and the pinned ModelSEED commit; no species model is built.

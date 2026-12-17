@@ -26,7 +26,7 @@ def _sources(path):
         yield from csv.DictReader(stream, delimiter="\t")
 
 
-def audit_route(root: Path, out: Path) -> dict:
+def audit_route(root: Path, out: Path, *, all_intake=False) -> dict:
     """Verify the two disjoint runs against their manifests and every source equation."""
     root = Path(root).resolve()
     base = root / "var/reaction-integration/full"
@@ -90,11 +90,17 @@ def audit_route(root: Path, out: Path) -> dict:
             SELECT DISTINCT reaction_id FROM reaction_term t JOIN metabolite m ON m.id=t.metabolite_id
             WHERE m.formula IS NULL OR m.formula=''
         """)}
+        if all_intake:
+            expected = {rid for rid, in db.execute("""
+                SELECT id FROM reaction WHERE json_extract(annotations,'$.annotation_only')=1
+                    OR json_extract(annotations,'$.intake_status')='balanced_annotation_candidate'
+            """)}
         for sid, rid, raw in db.execute("""
             SELECT source_id, reaction_id, details FROM modelseed_annotation_intake
-            WHERE outcome='new_independent_annotation_only'
-              AND json_array_length(details,'$.missing_composition') > 0 ORDER BY reaction_id
-        """):
+            WHERE (outcome='new_independent_annotation_only' AND
+                   (? OR json_array_length(details,'$.missing_composition') > 0))
+               OR (? AND outcome='new_independent_balanced') ORDER BY reaction_id
+        """, (all_intake, all_intake)):
             record = json.loads(raw)
             origin, signature, channel, prompt = routes[sid]
             previous = None

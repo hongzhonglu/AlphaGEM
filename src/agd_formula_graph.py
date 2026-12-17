@@ -17,12 +17,38 @@ from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 from .agd_ez_index import _composition, _compound
 
 
+def unresolved_stereo(mol):
+    """Do not mistake a localized phosphate resonance drawing for chirality.
+
+    Both non-bridging, unlabelled oxygens must be demonstrably interchangeable
+    as =O and [O-]. Do not erase real P stereochemistry or sulfonium stereo.
+    """
+    for stereo in Chem.FindPotentialStereo(mol):
+        if stereo.specified == Chem.StereoSpecified.Specified:
+            continue
+        if stereo.type != Chem.StereoType.Atom_Tetrahedral:
+            return True
+        center = mol.GetAtomWithIdx(stereo.centeredOn)
+        if (center.GetAtomicNum() not in (15, 16) or center.GetFormalCharge()
+                or center.GetDegree() != 4 or center.GetTotalValence() !=
+                (5 if center.GetAtomicNum() == 15 else 6)):
+            return True
+        terminals = {(bond.GetBondTypeAsDouble(), oxygen.GetFormalCharge())
+                     for bond in center.GetBonds() for oxygen in [bond.GetOtherAtom(center)]
+                     if oxygen.GetAtomicNum() == 8 and oxygen.GetDegree() == 1
+                     and not (oxygen.GetTotalNumHs() or oxygen.GetIsotope() or oxygen.GetAtomMapNum()
+                              or oxygen.GetNumRadicalElectrons())}
+        if not {(2.0, 0), (1.0, -1)} <= terminals:
+            return True
+    return False
+
+
 def _concrete(smiles):
     mol = Chem.MolFromSmiles(smiles)
     if any(a.GetIsotope() or a.GetAtomMapNum() or a.GetNumRadicalElectrons()
            for a in mol.GetAtoms()):
         return "isotope_map_or_radical"
-    if any(s.specified != Chem.StereoSpecified.Specified for s in Chem.FindPotentialStereo(mol)):
+    if unresolved_stereo(mol):
         return "unspecified_stereo"
     return "ok"
 

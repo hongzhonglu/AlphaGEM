@@ -43,6 +43,17 @@ def _parts(sites, mode):
         return (sites[0][0],)
     if mode == "split":
         return tuple((s[0], s[1]) for s in sites)
+    return _site_group(sites)
+
+
+def _site_group(sites):
+    """A symmetric core can change aromaticity without moving a side chain.
+
+    Only fold single-bond, one-carbon contexts when *all* R sites are
+    equivalent. Retain every fragment and its distances to all other sites.
+    """
+    if {s[2] for s in sites} in ({"*C"}, {"*c"}) and all(s[1] == 6 for s in sites):
+        return tuple(json.dumps((s[0], s[1], "*C", s[3])) for s in sites)
     return tuple(json.dumps(s) for s in sites)
 
 
@@ -151,7 +162,7 @@ def _check_assignment(rows, assignment):
             if len(sites) > 1:
                 q = Fraction(r["coefficient"])
                 sizes[len(sites)] += q
-                groups[json.dumps(sites)] += q
+                groups[_site_group(sites)] += q
         if not any(sizes.values()):
             # Cofactor and substrate must not trade fragments, even if the
             # pooled counts across all slots would happen to be conserved.
@@ -210,7 +221,7 @@ class Expansion:
     def key(self, terms):
         return signature([(self.graphs[m], role, q) for m, role, q in terms])
 
-    def evaluate(self, parent):
+    def evaluate(self, parent, *, adjust=None, matches=None):
         rid = parent["reaction_id"]
         rows = self.gaps[rid]
         if parent["causes"] != "R":
@@ -224,7 +235,10 @@ class Expansion:
                 issues[status] += 1
         if issues:
             return "invalid_generic_structure", issues, {}
-        fixed = [(m, role, q) for m, role, q in self.terms[rid] if m in self.composition]
+        missing_slots = {int(r["slot"]) for r in rows}
+        fixed = [term for i, term in enumerate(self.terms[rid]) if i not in missing_slots]
+        if adjust:
+            fixed = adjust(fixed)
         residual = balance([(*self.composition[m], q) for m, _, q in fixed] +
                            [(r["formula"], r["charge"], Fraction(r["coefficient"])) for r in rows])
         if residual:
@@ -232,11 +246,12 @@ class Expansion:
         issues = Counter(self.status[m] for m, _, _ in fixed if m not in self.graphs)
         if issues:
             return "unverified_fixed_structure", issues, {}
-        missing = {r["compound_id"]: r["source_name"] for r in rows if not self.matches[r["graph"]]}
+        matches = self.matches if matches is None else matches
+        missing = {r["compound_id"]: r["source_name"] for r in rows if not matches[r["graph"]]}
         if missing:
             return "no_concrete_match", missing, {}
         decisions = {}
-        for assignment in join(rows, self.matches):
+        for assignment in join(rows, matches):
             reason = _check_assignment(rows, assignment)
             if reason:
                 issues[reason] += 1
@@ -246,6 +261,11 @@ class Expansion:
                      for r, (target, sites) in zip(rows, assignment)}
             terms = [(proof[i]["specific"] if i in proof else m, role, q)
                      for i, (m, role, q) in enumerate(self.terms[rid])]
+            if adjust:
+                terms = adjust(terms)
+            if {r for m, r, q in terms} != {r for m, r, q in self.terms[rid]}:
+                issues["lost_compartment"] += 1
+                continue
             key = self.key(terms)
             if not key:
                 issues["duplicate_or_cancelled_slot"] += 1
