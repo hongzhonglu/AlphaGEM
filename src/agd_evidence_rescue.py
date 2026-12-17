@@ -247,8 +247,8 @@ def _report(master, stage, cohort):
                 relations=dict(Counter(r["结论"] for r in details)),
                 unresolved_by_partition=dict(Counter(r["类别"] for r in inventory if not r["具体式数"])))
 
-def _archive_check(root, master, stage):
-    """Measure existing EC visibility, never count an alternative as a new enzyme label."""
+def _archive_inputs(root):
+    """Load the frozen EC projection and validate the archived passing calls."""
     from .agd_ec_coverage import open_coverage
 
     bench = root / "outputs/ec-v2-20261216"
@@ -261,20 +261,12 @@ def _archive_check(root, master, stage):
             yield from csv.DictReader(stream, delimiter=sep)
 
     index = defaultdict(set)
-    with open_coverage(path) as ix, AGDReactionDatabase(master) as database:
+    with open_coverage(path) as ix:
         meta = dict(ix.execute("SELECT * FROM meta"))
         inputs["coverage/ec.sqlite"] = file_sha256(path)
-        targets = {c for c, in database.db.execute("SELECT DISTINCT child_id FROM rescue_link")}
         for ec, c in ix.execute("SELECT ec,reaction_id FROM ec_specific"):
             index[ec].add(c)
-        eligible = {r for r, in database.db.execute("""
-            SELECT id FROM reaction WHERE partition='metabolic'
-            AND NOT coalesce(json_extract(annotations,'$.annotation_only'),0)
-            AND (lower_bound<0 OR upper_bound>0)""")}
-        indexed = set.union(*index.values())
-        if not indexed <= eligible:
-            raise ValueError("Lost active targets in R4")
-    results = []
+    archives = []
     for row in read(bench / "full/archives.csv"):
         folder = bench / "full/archives" / row["work"]
         report = folder / "coverage_report.json"
@@ -287,15 +279,34 @@ def _archive_check(root, master, stage):
         old = sum(bool(index[ec]) for g, ec in pairs)
         if len(pairs) != len(set(pairs)) or len(pairs) != int(row["passed"]) or old != int(row["mapped_gene_ec"]):
             raise ValueError(f"Archive count changed: {folder}")
-        results.append(dict(archive=row["archive"], passed=len(pairs), baseline=old,
-                            retained=sum(bool(index[ec] & eligible) for g, ec in pairs),
-                            already_retrieves_target=sum(bool(index[ec] & targets) for g, ec in pairs)))
+        archives.append((row, pairs))
+    cases = list(read(bench / "full/pilot100.csv"))
+    if (len(archives) != 18 or len({row["archive"] for row, _ in archives}) != 18
+            or len(cases) != 100 or len({r["case"] for r in cases}) != 100):
+        raise ValueError("Missing archive or pilot records")
+    return index, archives, cases, inputs
+
+
+def _archive_check(root, master, stage):
+    """Measure existing EC visibility, never count an alternative as a new enzyme label."""
+    index, archives, cases, inputs = _archive_inputs(root)
+    with AGDReactionDatabase(master) as database:
+        targets = {c for c, in database.db.execute("SELECT DISTINCT child_id FROM rescue_link")}
+        eligible = {r for r, in database.db.execute("""
+            SELECT id FROM reaction WHERE partition='metabolic'
+            AND NOT coalesce(json_extract(annotations,'$.annotation_only'),0)
+            AND (lower_bound<0 OR upper_bound>0)""")}
+        indexed = set.union(*index.values())
+        if not indexed <= eligible:
+            raise ValueError("Lost active targets in R4")
+    results = [dict(archive=row["archive"], passed=len(pairs), baseline=int(row["mapped_gene_ec"]),
+                    retained=sum(bool(index[ec] & eligible) for g, ec in pairs),
+                    already_retrieves_target=sum(bool(index[ec] & targets) for g, ec in pairs))
+               for row, pairs in archives]
     pilot = [dict(case=r["case"], ec=r["target_ec"], passed=r["all_passed"],
                   exclude_passed=r["exclude_passed"], baseline=len(index[r["target_ec"]]),
                   existing_targets=len(index[r["target_ec"]] & targets))
-             for r in read(bench / "full/pilot100.csv")]
-    if len(results) != 18 or len(pilot) != 100 or len({r["case"] for r in pilot}) != 100:
-        raise ValueError("Missing archive or pilot records")
+             for r in cases]
     _csv(stage / "archives.csv", results)
     _csv(stage / "pilot100.csv", pilot)
     return dict(archives=len(results), pilot=len(pilot), indexed_targets=len(indexed & targets),

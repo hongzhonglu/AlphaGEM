@@ -311,6 +311,30 @@ class AGDReactionDatabase:
             " ORDER BY parent_id,child_id,ec", args)
         return [dict(r, proof=json.loads(r["proof"])) for r in rows]
 
+    def retention_status(self, reaction_id):
+        """Return the R5 decision for an original ID, keeping its own EC separate."""
+        if not self._has_table("retention"):
+            raise ValueError("Expected an AGD retention snapshot")
+        row = self.db.execute("""
+            SELECT t.*,CASE WHEN decision='open' THEN coalesce(a.representative_id,reaction_id) END matrix_id,
+                   p.outcome AS protein_check,d.child_id AS direct_original,f.outcome AS fatty_check
+            FROM retention t LEFT JOIN pool_alias a ON a.alias_id=t.reaction_id
+            LEFT JOIN protein_decision p ON p.parent_id=t.reaction_id
+            LEFT JOIN direct_link d ON d.parent_id=t.reaction_id
+            LEFT JOIN fatty_decision f ON f.parent_id=t.reaction_id WHERE t.reaction_id=?""",
+            (reaction_id,)).fetchone()
+        if not row:
+            raise KeyError(reaction_id)
+        return dict(row, strict_structure=bool(row["strict_structure"]))
+
+    def find_fatty_instances(self, parent_id, *, label=None):
+        """Read all witnessed chains for this parent, never granting a parent EC or flux."""
+        self.retention_status(parent_id)
+        rows = self.db.execute("""
+            SELECT * FROM fatty_lookup WHERE parent_id=? AND (? IS NULL OR label=?)
+            ORDER BY label,equation_id""", (parent_id, label, label))
+        return [dict(r, proof=json.loads(r["proof"]), terms=json.loads(r["terms"])) for r in rows]
+
     def find_rescues(self, parent_id, *, include_alternatives=False):
         """Return distinct open R4 targets, without transferring parent annotations.
 
@@ -423,6 +447,8 @@ class AGDReactionDatabase:
             return PreparedReaction("conflict", reason="reaction_is_for_annotation_only")
         if record["lower_bound"] == record["upper_bound"] == 0:
             return PreparedReaction("conflict", reason="closed_catalogue_reaction")
+        if self._has_table("retention") and self.retention_status(reaction_id)["decision"] != "open":
+            return PreparedReaction("conflict", reason="excluded_by_retention_audit")
         roles = set(range(record["role_count"]))
         if set(role_to_site) != roles or any(not isinstance(site, str) for site in role_to_site.values()):
             return PreparedReaction("conflict", reason="model_sites_required_for_every_role")
