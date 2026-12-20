@@ -511,6 +511,15 @@ class AGDReactionDatabase:
                         dict(id=h, evidence=json.loads(raw), eligible=False, source_synonym=False)
                         for h, raw in self.db.execute("""SELECT id,detail FROM paired_hypothesis
                             WHERE accession=? ORDER BY id""", (accession,))]
+        if source == "Rhea" and self._has_table("parent_review"):
+            for field, column in (("parent_reviews", "accession"), ("subclass_reviews", "parent")):
+                rows = [dict(equation_id=rid, accession=code, parent=parent or None, decision=state,
+                             proof=json.loads(raw), source_synonym=False)
+                        for rid, code, parent, state, raw in self.db.execute(
+                            f"""SELECT equation_id,accession,parent,decision,detail FROM parent_review
+                                WHERE {column}=? ORDER BY accession,equation_id,parent""", (accession,))]
+                if rows:
+                    recovery[field] = rows
         if source == "Rhea" and self._has_table("relative_source"):
             info = self.db.execute("SELECT detail FROM relative_source WHERE accession=?", (accession,)).fetchone()
             if info:
@@ -755,6 +764,13 @@ class AGDReactionDatabase:
         result["detail"] = json.loads(result["detail"])
         if "conditional_observations" in equation:
             result["conditional_observations"] = equation["conditional_observations"]
+        if self._has_table("parent_review"):
+            parents = [dict(accession=code, parent=parent or None, decision=state, proof=json.loads(raw))
+                       for code, parent, state, raw in self.db.execute(
+                           """SELECT accession,parent,decision,detail FROM parent_review
+                              WHERE equation_id=? ORDER BY accession,parent""", (rid,))]
+            if parents:
+                result["parent_reviews"] = parents
         if self._has_table("alternative_review"):
             reviews = {ec: dict(decision=state, eligible=bool(ready), detail=json.loads(raw))
                        for ec, state, ready, raw in self.db.execute("""SELECT ec,decision,ready,detail
