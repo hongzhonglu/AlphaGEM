@@ -185,8 +185,8 @@ def _inventory(db):
     return nodes, entries, parents, acids, wanted, buckets, sides
 
 
-def _previous(db, nodes, entries, results):
-    """Only already retrievable R21 columns can represent a new EC–equation pair."""
+def _previous(db, nodes, entries, results, *, column_index=None):
+    """Only prior retrievable columns can represent a new EC–equation pair."""
     labels = {ec for (_, ec, _), (decision, _) in results.items() if decision == "registered"}
     prior, changes = defaultdict(set), {(r, m): g for r, m, g in db.execute("SELECT * FROM broad_active_repair")}
     for ec in sorted(labels):
@@ -196,7 +196,7 @@ def _previous(db, nodes, entries, results):
             if rid not in entries:
                 entries[rid] = dict(terms=broad._scoped_slots(rid, json.loads(raw), nodes, changes))
             slots = entries[rid]["terms"]
-            idx = broad._index((v["graph"], v["q"]) for v in slots)
+            idx = column_index(slots) if column_index else broad._index((v["graph"], v["q"]) for v in slots)
             prior[ec, idx].add(rid)
     return prior
 

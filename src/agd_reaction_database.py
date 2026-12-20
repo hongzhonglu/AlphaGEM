@@ -464,6 +464,15 @@ class AGDReactionDatabase:
             if original:
                 target, decision = original[0], "verified_original_drawing"
         recovery = {}
+        if source == "KEGG" and self._has_table("clause_kegg"):
+            linked = [dict(parent=p, equation_id=rid, ec=ec, decision=state,
+                           approved=bool(approved), eligible=bool(ready), source_synonym=False)
+                      for p, rid, ec, state, approved, ready in self.db.execute("""
+                          SELECT k.parent,k.equation_id,k.ec,k.decision,g.ec IS NOT NULL,g.ready
+                          FROM clause_kegg k LEFT JOIN clause_grant g USING(equation_id,ec)
+                          WHERE k.accession=? ORDER BY 1,3""", (accession,))]
+            if linked:
+                recovery["clause_reviews"] = linked
         if source == "Rhea" and self._has_table("acid_scope"):
             members = [dict(equation_id=rid, ec=ec, basis=json.loads(raw)["basis"],
                             eligible=bool(ready), source_synonym=False)
