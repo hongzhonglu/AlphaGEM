@@ -44,10 +44,11 @@ _PARENT = "AGD v2.7-R29"
 _DISCREPANCY = "AGD v2.7-R30"
 _CLASS_EDGES = "AGD v2.7-R31"
 _PRIMARY_CLASSES = "AGD v2.7-R32"
+_NEUTRAL_CLASSES = "AGD v2.7-R33"
 _RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED,
              _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE, _CROSS, _DIRECT, _BROAD, _ACID, _PRIMARY,
              _CLAUSES, _PAIRED, _ALTERNATIVE, _SERIES, _RELATIVE, _PARENT, _DISCREPANCY, _CLASS_EDGES,
-             _PRIMARY_CLASSES)
+             _PRIMARY_CLASSES, _NEUTRAL_CLASSES)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -383,6 +384,40 @@ def _verify(db, digest, release=_RELEASE):
         ):
             if db.execute(query + " LIMIT 1").fetchone():
                 raise ValueError("Invalid R32 evidence: " + query)
+    if release in _RELEASES[27:]:
+        newer += " EXCEPT SELECT equation_id,ec FROM agd.supplement_label"
+        for query in (
+            """SELECT equation_id,ec,release||'_supplement_class' FROM agd.supplement_label
+               EXCEPT SELECT reaction_id,ec,basis FROM annotation_pair WHERE strict_structure
+               AND inherited_only AND ez_ready AND NOT scope_conflict AND NOT unverified_only""",
+            """SELECT reaction_id,ec,basis FROM annotation_pair WHERE basis GLOB '*_supplement_class'
+               EXCEPT SELECT equation_id,ec,release||'_supplement_class' FROM agd.supplement_label""",
+            """SELECT equation_id,ec,release FROM agd.supplement_review WHERE decision='verified'
+               EXCEPT SELECT equation_id,ec,release FROM agd.supplement_label""",
+            """SELECT l.equation_id FROM agd.supplement_label l
+               LEFT JOIN agd.supplement_review r USING(release,equation_id,accession,parent,ec)
+               LEFT JOIN agd.replay_equation e ON e.id=l.equation_id
+               WHERE r.decision IS NOT 'verified' OR e.partition IS NOT 'metabolic'
+                  OR e.chemical_key IS NOT json_extract(r.detail,'$.chemical_key')
+                  OR e.chemical_key IS NOT json_extract(l.detail,'$.chemical_key')
+                  OR json_extract(r.detail,'$.proof.method') IS NULL
+                  OR json_extract(r.detail,'$.adverse') IS NOT '{}'
+                  OR json_array_length(r.detail,'$.represented_by') IS NOT 0
+                  OR json_array_length(r.detail,'$.source_ec') IS NOT 0
+                  OR json_type(r.detail,'$.note_review') IS NOT 'array'
+                  OR json_extract(r.detail,'$.scope') IS NOT 'chemical_class_only'
+                  OR json_extract(r.detail,'$.specific_activity_inferred') IS NOT 0
+                  OR json_extract(r.detail,'$.target_protein_assigned') IS NOT 0
+                  OR json_extract(r.detail,'$.flux_transfer') IS NOT 0
+                  OR (l.release='r33' AND (json_extract(r.detail,'$.proof.direction_authorized') IS NOT 0
+                       OR json_extract(r.detail,'$.proof.direction_conflict') IS NOT 1
+                       OR json_type(r.detail,'$.independent.iubmb') IS NOT 'object'
+                       OR NOT EXISTS (SELECT 1 FROM agd.class_review c WHERE c.equation_id=l.equation_id
+                         AND c.accession=l.accession AND c.parent=l.parent AND c.ec=l.ec
+                         AND c.decision='direction_conflict')))""",
+        ):
+            if db.execute(query + " LIMIT 1").fetchone():
+                raise ValueError("Invalid supplementary class: " + query)
     if release in _RELEASES[20:]:
         domain_eligible = "(SELECT equation_id,ec FROM agd.domain_eligible UNION SELECT * FROM agd.alternative_ready)"
         for query in (
@@ -456,6 +491,8 @@ def _verify(db, digest, release=_RELEASE):
             added += " EXCEPT SELECT equation_id,ec FROM agd.parent_label"
         if release in _RELEASES[25:]:
             added += " EXCEPT SELECT equation_id,ec FROM agd.class_label"
+        if release in _RELEASES[27:]:
+            added += " EXCEPT SELECT equation_id,ec FROM agd.supplement_label"
         if db.execute("""SELECT equation_id,ec FROM agd.annotation_lookup
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_ec
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_activity""" + added + " LIMIT 1").fetchone():

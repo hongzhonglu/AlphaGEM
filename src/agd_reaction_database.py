@@ -521,11 +521,13 @@ class AGDReactionDatabase:
                 if rows:
                     recovery[field] = rows
         if source == "Rhea" and self._has_table("class_review"):
+            reviews = "all_class_reviews" if self._has_table("supplement_review") else "class_review"
             edges = [dict(equation_id=rid, accession=code, parent=parent, ec=ec, decision=state,
                           proof=json.loads(raw), source_synonym=False)
                      for rid, code, parent, ec, state, raw in self.db.execute(
-                         """SELECT * FROM class_review WHERE accession=? OR parent=?
-                            ORDER BY accession,parent,equation_id,ec""", (accession, accession))]
+                         f"""SELECT * FROM {reviews} WHERE accession=? OR parent=?
+                            ORDER BY accession,parent,equation_id,ec,json_extract(detail,'$.release')""",
+                         (accession, accession))]
             if edges:
                 recovery["class_reviews"] = edges
         if source == "Rhea" and self._has_table("relative_source"):
@@ -773,10 +775,12 @@ class AGDReactionDatabase:
         if "conditional_observations" in equation:
             result["conditional_observations"] = equation["conditional_observations"]
         if self._has_table("class_review"):
+            reviews = "all_class_reviews" if self._has_table("supplement_review") else "class_review"
             edges = [dict(accession=code, parent=parent, ec=ec, decision=state, proof=json.loads(raw))
                      for code, parent, ec, state, raw in self.db.execute(
-                         """SELECT accession,parent,ec,decision,detail FROM class_review
-                            WHERE equation_id=? ORDER BY accession,parent,ec""", (rid,))]
+                         f"""SELECT accession,parent,ec,decision,detail FROM {reviews}
+                             WHERE equation_id=? ORDER BY accession,parent,ec,json_extract(detail,'$.release')""",
+                         (rid,))]
             if edges:
                 result["class_reviews"] = edges
         if self._has_table("discrepancy_review"):
