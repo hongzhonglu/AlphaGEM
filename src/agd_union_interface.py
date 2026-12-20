@@ -19,6 +19,8 @@ from .ec_specificity import content_digest, file_digest
 _APP_ID = 0x41474436  # AGD6
 _RELEASE = "AGD v2.7-R6"
 _EXPANDED = "AGD v2.7-R7"
+_VARIANTS = "AGD v2.7-R8"
+_RELEASES = (_RELEASE, _EXPANDED, _VARIANTS)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -134,7 +136,7 @@ def _immutable(path):
 
 
 def _metadata(digest, release=_RELEASE):
-    if release not in (_RELEASE, _EXPANDED):
+    if release not in _RELEASES:
         raise ValueError("Unknown AGD annotation release")
     return dict(schema="agd-ec-r6-v1", release=release, agd_sha256=digest,
                 ec_normalization=_COVERAGE_RELEASE, rdkit_version=rdBase.rdkitVersion)
@@ -153,10 +155,25 @@ def _compare(db, name, expected):
 
 def _verify(db, digest, release=_RELEASE):
     if dict(db.execute("SELECT key,value FROM meta")) != _metadata(digest, release):
-        raise ValueError("R6/R7 EC index metadata mismatch")
-    if release == _EXPANDED and db.execute(
+        raise ValueError("R6/R7/R8 EC index metadata mismatch")
+    if release in (_EXPANDED, _VARIANTS) and db.execute(
             "SELECT count(*) FROM agd.expansion_decision").fetchone()[0] != 67184:
         raise ValueError("Missing R7 reaction ledger")
+    if release == _VARIANTS and (db.execute(
+            "SELECT count(*) FROM agd.variant_decision").fetchone()[0] != 69085
+            or db.execute("""SELECT count(*) FROM agd.r8_ec_decision
+                WHERE equation_id NOT GLOB 'V8r_*'""").fetchone()[0] != 38396
+            or db.execute("""SELECT id FROM agd.annotation_equation WHERE id GLOB 'V8r_*'
+                EXCEPT SELECT equation_id FROM agd.r8_ec_decision LIMIT 1""").fetchone()):
+        raise ValueError("Incomplete R8 reaction or EC audit")
+    if release == _VARIANTS:
+        for table, expected in (("variant_fragment_molecule", 404), ("variant_space", 16762),
+                                ("variant_wildcard", 440), ("variant_wildcard_equation", 332)):
+            if db.execute(f"SELECT count(*) FROM agd.{table}").fetchone()[0] != expected:
+                raise ValueError("Incomplete R8 structure audit: " + table)
+        if db.execute("""SELECT mid FROM agd.variant_axis WHERE mode='missing_smiles'
+                EXCEPT SELECT mid FROM agd.variant_gap LIMIT 1""").fetchone():
+            raise ValueError("Missing R8 gap dispositions")
     if content_digest(list(db.execute(_ALIASES))) != _ALIAS_DIGEST:
         raise ValueError("Different R6 EC normalization")
     _compare(db, "annotation_pair", _PAIR.format(prefix="agd."))
@@ -203,14 +220,14 @@ def build_index(master: Path, frozen: Path, target: Path, *, release=_RELEASE) -
 
 @contextmanager
 def open_handoff_index(path):
-    """Validate the paired R6/R7 release or dispatch to the original v2.7 validator."""
+    """Validate a paired annotation release or dispatch to the original v2.7 validator."""
     path = Path(path).resolve(strict=True)
     uri = _immutable(path)
     with closing(sqlite3.connect(uri, uri=True)) as db:
         if db.execute("PRAGMA application_id").fetchone()[0] == _APP_ID:
             master = path.with_name(_MASTER)
             summary = json.loads(path.with_name("summary.json").read_bytes())
-            if (path.name != _INDEX or summary.get("release") not in (_RELEASE, _EXPANDED) or
+            if (path.name != _INDEX or summary.get("release") not in _RELEASES or
                     any(summary["output_sha256"].get(p.name) != file_digest(p) for p in (path, master))):
                 raise ValueError("R6 EC index or master disagrees with published release")
             db.execute("ATTACH DATABASE ? AS agd", (_immutable(master),))

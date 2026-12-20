@@ -1,5 +1,75 @@
 # AGD: closed R-derived annotations
 
+## R8: structural alternatives
+
+Use the R7 release and its frozen dependencies, the R3 molecule ledger, the
+v2.7 EC normalizer, local Qwen weights and original authority files. Supply the
+additional [ChEBI](https://www.ebi.ac.uk/chebi) release 258 files (CC BY 4.0)
+at the paths in `agd_variant_sources.PINS`, and the [KEGG REST](https://rest.kegg.jp/)
+records listed in `agd_variant_ec._CURRENT` under
+`outputs/agd-variant-resolution-20261220/kegg-r8/`. For each batch the path
+is `records-<id>+<id>....txt`, corresponding to the GET request for those
+IDs joined by plus signs. All files are checked against pinned hashes.
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_variant_resolution \
+    --resource-root . --work outputs/agd-variant-resolution-20261220 \
+    --output /path/to/new/AGD-v2.7-R8
+```
+
+The build checks every R7 row, keeps the open pool byte-for-byte and adds
+separate metabolic and transport evidence exports. The CLI uses the paired
+`ec.sqlite` with `--annotation-backend agd --ez-stage --prepare-only --index`.
+The database is a lookup resource. Neither the evidence score nor an EC
+relationship is an enzyme activity measurement.
+
+```python
+from src.agd_reaction_database import AGDReactionDatabase
+
+with AGDReactionDatabase("/path/to/new/AGD-v2.7-R8/alphagem_master.sqlite") as db:
+    children = db.find_structural_instances("AGDr_0036254")
+    page = db.structural_assignments("AGDr_0036254", start=0, limit=100)
+    for row in page["items"]:
+        print(row["id"], row["decision"], row["terms"])
+```
+
+- `weak.csv` covers every R7 equation with structural issues. `trials.csv`
+  records individual structure changes, charged forms, wildcard fragments and
+  whole-equation comparisons. `instances.csv` includes old and new links.
+  `new_equations.csv` counts unique new rows only. `V8r_` rows are closed,
+  without gene associations. The structure does not establish direction.
+- `axes.csv` and `assignments.csv` describe an independent audit. Published
+  structures take precedence over the unconstrained stereochemistry of a
+  parent. One nonempty original graph crossing a membrane uses one choice
+  on both sides. An empty identifier never equates two unknown molecules.
+  Each assignment holds [compound ID, relative site, signed coefficient,
+  isomeric SMILES] for all slots; an address is not a unique molecule.
+  Symmetry, unsupported stereochemistry, conflicting descriptors and collapsed
+  slots can produce duplicates or rejected assignments. Never treat this
+  enumeration as a physical feasibility or activity test.
+- At most 64 binary assignments per molecule are cached, and at most 256
+  assignments per parent are materialized in full. Larger spaces retain all
+  axes without sampling: `assignments` is a decimal string; pass `next` as
+  the next zero-based offset, or request any address directly. Only the
+  endpoints are checked during the build for large products; the requested
+  page is checked on read. `blocked` applies to the original structure axes;
+  `verified_children` also includes alternative ionic and acyl projections.
+  Unconfirmed assignments never feed the EC index or the COBRA exports.
+- `fragments.csv`, `fragment_equations.csv`, `wildcards.csv`,
+  `wildcard_equations.csv`, and `missing_structures.csv` preserve the source
+  and blocking reasons. Decomposing a salt does not show ions move together.
+  For acyl groups require a named ChEBI class path, an exact cut, matching
+  fragments, compatible chain restrictions and a complete source equation.
+- `ec_gaps.csv` tracks the 38,396 original gaps. All new equations go through
+  the same check before inheritance. `kegg_versions.csv` shows why a label
+  cannot be joined to an older column on the accession alone. Rhea family
+  links are marked inherited. `catalytic_checks.csv` compares eligible parent
+  labels to current ENZYME catalytic activities and approved full structures.
+  Common parental scope is necessary but not sufficient. A translocation,
+  unverified change of electron carrier or unknown joint identity cannot
+  confer an EC. `without_ec.csv` includes unresolved *and* newly added
+  equations without a scoped EC. Its size can grow despite fixing old gaps.
+
 ## R7: structural instances and missing EC
 
 R7 builds from the frozen R6 database. It keeps the original equations and

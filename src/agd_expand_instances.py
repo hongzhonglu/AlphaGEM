@@ -153,6 +153,8 @@ def _assignments(groups, values):
 
 class Children(Catalogue):
     """Reuse R6 signatures, independent proton checking, and zero-bound annotations."""
+    prefix = "V7"
+
     def __init__(self, db, states):
         self.db = db
         self.compounds = {mid: (n, f, z, g) for mid, n, f, z, g in db.execute(
@@ -169,7 +171,7 @@ class Children(Catalogue):
 
     def _member(self, old, g):
         if g not in self.canonical:
-            mid = "V7m_" + digest(g)[:24]
+            mid = self.prefix + "m_" + digest(g)[:24]
             if mid in self.compounds:
                 raise ValueError("Molecule hash collision")
             n, f, z, _ = self.compounds[old]
@@ -205,7 +207,7 @@ class Children(Catalogue):
             return "proton_form", rid, proof
         if multiple:
             return "requires_joint_evidence", None, {}
-        rid = "V7r_" + sig[:24]
+        rid = self.prefix + "r_" + sig[:24]
         self._put(rid, name + " [" + rid + "]", "derived", terms, True, True, sig)
         if column:
             self.forms[column[0]].append((rid, column))
@@ -272,10 +274,20 @@ def build_instances(db, states, groups, routes, evidence_rows):
     return dict(molecules=info, decisions=dict(decisions), relations=dict(relations), ec=info_ec)
 
 
-def inherit(db):
+def inherit(db, *, variants=False):
     # Use the intersection over all labelled parents. A broader parent must
     # not contribute extra labels rejected by another, narrower parent.
-    db.execute("""CREATE TABLE expansion_ec_link AS
+    table = "variant_ec_link" if variants else "expansion_ec_link"
+    basis = "r8_structure" if variants else "r7_structure"
+    conditional = """WHEN EXISTS(SELECT 1 FROM annotation_equation r WHERE r.id=i.child
+                            AND r.partition='transport') THEN 'requires_direct_transport_evidence'
+                     WHEN NOT EXISTS(SELECT 1 FROM variant_trial t
+                       WHERE t.parent=i.parent AND t.child=i.child AND t.transfer=1)
+                     THEN 'no_direct_identity'
+                     WHEN NOT EXISTS(SELECT 1 FROM variant_transfer_check c
+                       WHERE c.parent=i.parent AND c.child=i.child AND c.ec=v.ec
+                       AND c.decision='allow') THEN 'ca_not_verified'""" if variants else ""
+    db.execute(f"""CREATE TABLE {table} AS
         WITH valid AS (SELECT equation_id,ec,inherited_only FROM annotation_lookup
                        WHERE NOT unverified_only AND NOT scope_conflict)
         SELECT DISTINCT i.parent,i.child,v.ec,
@@ -284,12 +296,13 @@ def inherit(db):
                WHEN EXISTS (SELECT 1 FROM valid a WHERE a.equation_id=i.child)
                THEN 'different_ec_scope'
                WHEN v.inherited_only THEN 'no_cascade'
+               {conditional}
                WHEN EXISTS (SELECT 1 FROM expansion_instance s JOIN valid b ON b.equation_id=s.parent
                             WHERE s.child=i.child AND s.parent!=i.parent
                             AND NOT EXISTS(SELECT 1 FROM valid u WHERE u.equation_id=s.parent AND u.ec=v.ec))
                THEN 'parent_scope_conflict' ELSE 'inherited' END AS decision
         FROM expansion_instance i JOIN valid v ON v.equation_id=i.parent""")
-    db.execute("""INSERT OR IGNORE INTO annotation_ec
-        SELECT child,ec,'r7_structure',parent,ec,'inherited' FROM expansion_ec_link
+    db.execute(f"""INSERT OR IGNORE INTO annotation_ec
+        SELECT child,ec,'{basis}',parent,ec,'inherited' FROM {table}
         WHERE decision='inherited'""")
-    return dict(db.execute("SELECT decision,count(*) FROM expansion_ec_link GROUP BY 1"))
+    return dict(db.execute(f"SELECT decision,count(*) FROM {table} GROUP BY 1"))
