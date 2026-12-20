@@ -105,10 +105,14 @@ def audit(db):
     _project(db)
     return {p: json.loads(raw) for p, raw in db.execute("SELECT parent,detail FROM finite_original")}
 
+
 def source_recovery(db, source, accession):
     """A verified original maps to its parent; never attribute all child ECs to the accession."""
-    rows = list(db.execute("""SELECT t.parent,t.child,t.decision,t.substitutions,t.detail
-        FROM annotation_origin a JOIN finite_missing_trial t ON a.prior_id=t.parent
+    cross = db.execute("SELECT 1 FROM sqlite_master WHERE name='cross_recovery' AND type='view'").fetchone()
+    trials = "cross_recovery" if cross else "finite_missing_trial"
+    links = "replay_active_instance" if cross else "finite_added"
+    rows = list(db.execute(f"""SELECT t.parent,t.child,t.decision,t.substitutions,t.detail
+        FROM annotation_origin a JOIN {trials} t ON a.prior_id=t.parent
         JOIN json_each(t.detail,'$.parent_originals') j
         WHERE a.source=? AND a.accession=? AND t.decision IN ('registered','verified_original')
         AND json_extract(j.value,'$.decision')='verified_column'
@@ -125,8 +129,8 @@ def source_recovery(db, source, accession):
                      (child or p,)).fetchone()
     if not key or key[0] != proof["chemical_key"]:
         raise ValueError("Original signature changed: " + p)
-    if child and not db.execute("""SELECT 1 FROM finite_added WHERE parent=? AND child=?
-                AND relation='r18_missing_form'""", (p, child)).fetchone():
+    if child and not db.execute(f"""SELECT 1 FROM {links} WHERE parent=? AND child=?
+                AND relation IN ('r18_missing_form','r19_bigg')""", (p, child)).fetchone():
         raise ValueError("Missing registration for original: " + p)
     return dict(parent=p, child=child, decision=state, substitutions=json.loads(subs),
                 chemical_key=key[0], terms=proof["terms"])
