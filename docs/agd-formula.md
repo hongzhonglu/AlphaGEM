@@ -1,5 +1,50 @@
 # AGD: closed R-derived annotations
 
+## R14: structure and evidence decisions
+
+The builder reads the frozen R13 folder under `outputs/agd-structure-recovery-20261220`,
+the pinned ChEBI, ENZYME and MNX snapshots, and the original regression inputs.
+Keep the new master, `ec.sqlite` and `summary.json` together.
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_boundary_resolution \
+    --resource-root . --output /path/to/new/AGD-v2.7-R14
+```
+
+```python
+from src.agd_reaction_database import AGDReactionDatabase
+
+with AGDReactionDatabase("/path/to/new/AGD-v2.7-R14/alphagem_master.sqlite") as db:
+    item = db.find_source_annotations("MNX", "MNXR133411")
+    decision = db.annotation_decision(item["equation"]["id"])
+    print(decision["structure"], decision["detail"]["handoff_ec"])
+```
+
+Each row of `outcome.csv` corresponds to one equation. The broad EC field
+preserves the prior inventory. For a particular EC, use `detail.handoff_ec`,
+`find_annotation_equations(ec, ez_only=True)` or the index's `ec_specific`.
+The row-level flag means **at least one** EC passed. A graph alone cannot
+validate another EC on the same equation. `without_ec.csv` gives the
+evidence for gaps and `without_strict_instance.csv` lists equations
+with neither a strict graph nor a registered strict child. The two lists
+overlap. `weak.csv` still uses the preceding release's denominator.
+
+- `coordination.csv` checks all six equivalent monodentate ligands,
+  source identity and the full balanced column. `pair.csv` checks the
+  original EC and exact active clause or explicit, unambiguous replacement.
+  These are graph and retrieval decisions, not measured specificity.
+- `identity.csv` preserves independently corroborated nonstandard chemical
+  states separately. No proxy structures enter the index.
+- `pmf_trial.csv` records independent transport equations with matching
+  cargo and relative compartment stoichiometry. The PMF marker is not a free
+  proton. Links do not transfer EC labels, bounds or assay directions.
+
+Use `replay_equation`, `annotation_lookup`, `boundary_active_side` and
+`replay_active_instance` for current records. The original tables and R12
+alternative addresses are historical. Both signs are reported independently;
+preparation does not determine assay direction or run EZSpecificity.
+No open or closed model columns are added by R14.
+
 ## R13: source recovery
 
 Use the frozen R12 release, R5 and original evaluation inputs, and pinned

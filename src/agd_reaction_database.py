@@ -325,6 +325,11 @@ class AGDReactionDatabase:
                 WHERE source=? AND accession=? AND decision='new_instance'""", (source, accession)).fetchone()
             if recovered:
                 target, decision = recovered[0], "recovered_primary"
+        if not target and self._has_table("boundary_original"):
+            original = self.db.execute("""SELECT equation_id FROM boundary_original
+                WHERE source=? AND accession=?""", (source, accession)).fetchone()
+            if original:
+                target, decision = original[0], "symmetric_primary"
         return dict(source=source, accession=accession, decision=decision,
                     equation=self.get_annotation_equation(target) if target else None,
                     instances=self.find_structural_instances(target) if target else [])
@@ -417,6 +422,16 @@ class AGDReactionDatabase:
             from .agd_replay_assignments import page as replay_page
             return replay_page(self.db, rid, start, limit)
         return page(self.db, rid, start=start, limit=limit)
+
+    def annotation_decision(self, equation_id):
+        """Return the current resolution, EC scope and exact blocker for any R14 equation."""
+        if not self._has_table("boundary_outcome"):
+            raise ValueError("Expected an AGD R14 decision ledger")
+        rid = self.get_annotation_equation(equation_id)["equation_id"]
+        row = self.db.execute("SELECT * FROM boundary_outcome WHERE id=?", (rid,))
+        result = dict(zip((v[0] for v in row.description), row.fetchone(), strict=True))
+        result["detail"] = json.loads(result["detail"])
+        return result
 
     def find_generic_instances(self, *, parent_id=None, ec=None):
         """List inherited annotations, including links to reused native equations.
