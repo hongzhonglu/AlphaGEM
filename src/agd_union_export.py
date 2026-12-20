@@ -25,6 +25,11 @@ _QUERY = """
 """
 
 
+def _rows(db, part):
+    from .agd_union_interface import _display_table
+    return db.execute(_QUERY.replace("annotation_equation", _display_table(db)), (part,))
+
+
 def _terms(rid, part, raw):
     terms, sites = {}, set()
     for mid, role, coefficient in json.loads(raw):
@@ -78,7 +83,7 @@ def _write(db, part, path, ledger, ec):
     with ledger.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
         writer.writerow(_HEADER)
-        for rid, name, kind, raw in db.execute(_QUERY, (part,)):
+        for rid, name, kind, raw in _rows(db, part):
             model_id, terms, scale = _terms(rid, part, raw)
             values = {}
             for node, (mid, site, q) in terms.items():
@@ -117,7 +122,7 @@ def _verify(db, part, path, ledger, ec):
         lines = csv.reader(stream, delimiter="\t")
         if tuple(next(lines)) != _HEADER:
             raise ValueError("Wrong text columns: " + part)
-        for row, reaction, line in zip(db.execute(_QUERY, (part,)), model.reactions, lines, strict=True):
+        for row, reaction, line in zip(_rows(db, part), model.reactions, lines, strict=True):
             rid, name, kind, raw = row
             model_id, terms, scale = _terms(rid, part, raw)
             actual = {m.id: (m.annotation["alphagem.compound"], m.compartment, Fraction(str(q)) / scale)
