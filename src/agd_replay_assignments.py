@@ -184,6 +184,7 @@ def page(db, parent, start=0, limit=100):
         SELECT e.chemical_key,e.id FROM replay_active_instance x
         JOIN annotation_equation e ON e.id=x.child WHERE x.parent=?""", (parent,))}
     items = []
+    positional = db.execute("SELECT 1 FROM sqlite_master WHERE name='position_origin'").fetchone()
     with rdBase.BlockLogs():
         for i in range(start, min(size, start + limit)):
             record, trial, origin = _row(desc, specs, drawings, i)
@@ -199,10 +200,25 @@ def page(db, parent, start=0, limit=100):
             item = dict(id=f"R11:{parent}@{i}", ordinal=i, decision=trial[0], assignment_id=trial[1],
                         chemical_key=key, issues=json.loads(trial[2]), terms=json.loads(origin[0]),
                         evidence=json.loads(origin[1]))
+            if positional and record:
+                from .agd_position_columns import positions
+                checks = positions(specs, item["terms"])
+                flags = sorted(m for m, (status, _) in checks.items() if status == "conflict")
+                if mode == "explicit":
+                    stored = db.execute("""SELECT detail FROM position_origin
+                        WHERE parent=? AND ordinal=?""", (parent, i)).fetchone()
+                    if stored is None or json.loads(stored[0]) != flags:
+                        raise ValueError(f"Changed R12 position checks: {parent}@{i}")
+                item["positions"] = checks
+                if flags:
+                    item.update(decision="position_conflict", assignment_id=None, chemical_key=None,
+                                prior_assignment=record[0], issues={m: checks[m][1] for m in flags})
+                    key = None
             if key in children and not desc["coupling"]:
                 item["verified_child"] = children[key]
             items.append(item)
-    return dict(parent=parent, release="R11", mode=mode, assignments=count, blockers=desc["blockers"],
+    return dict(parent=parent, release="R12" if positional else "R11", mode=mode, assignments=count,
+                blockers=desc["blockers"],
                 edits=desc["edits"], protons=desc["protons"], coupling=desc["coupling"],
                 verified_children=sorted(children.values()), start=start, items=items,
                 next=start+limit if start+limit < size else None)

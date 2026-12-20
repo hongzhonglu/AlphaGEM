@@ -62,17 +62,20 @@ def _validate(db, base):
     return n
 
 
-def _statistics(db, stage):
-    for name in ("space", "trial", "assignment", "origin", "match", "link_audit", "origin_audit",
-                 "ec", "ec_source", "ec_gap", "ccd", "ccd_member", "form", "active_instance"):
+def _statistics(db, stage, *, position=False):
+    tables = ("space", "trial", "assignment", "origin", "match", "link_audit", "origin_audit",
+              "ec", "ec_source", "ec_gap", "ccd", "ccd_member", "form", "active_instance")
+    for name in (("active_instance",) if position else tables):
         order = "1,2" if name == "form" else "1,2,3"
         _table(db, stage / (name + ".csv"), f"SELECT * FROM replay_{name} ORDER BY {order}")
     _table(db, stage / "annotation_inventory.csv", "SELECT * FROM main.annotation_inventory ORDER BY id")
-    _table(db, stage / "without_ec.csv", """
+    if not position:
+        _table(db, stage / "without_ec.csv", """
         SELECT a.id,a.name,a.partition,a.kind,a.strict_structure,a.lookup_ec,d.decision,d.detail,a.terms
         FROM main.annotation_inventory a JOIN replay_ec_gap d ON a.id=d.equation_id
         WHERE a.verified_scope_ec='' ORDER BY a.id""")
-    _table(db, stage / "weak.csv", """
+    trials = "position_trial" if position else "replay_trial"
+    _table(db, stage / "weak.csv", f"""
         WITH children AS (
             SELECT DISTINCT x.parent,x.child
             FROM replay_active_instance x JOIN main.annotation_equation e ON e.id=x.child
@@ -88,7 +91,7 @@ def _statistics(db, stage):
             FROM children x LEFT JOIN supported s USING(parent,child) GROUP BY x.parent
         ), counts AS (
             SELECT parent,count(*) AS trials,count(DISTINCT assignment_id) AS hypotheses
-            FROM replay_trial GROUP BY parent
+            FROM {trials} GROUP BY parent
         )
         SELECT a.id,a.name,a.partition,a.verified_scope_ec AS ec,
             coalesce(n,0) AS children,coalesce(same_ec,0) AS same_ec_strict,
