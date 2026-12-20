@@ -335,6 +335,15 @@ class AGDReactionDatabase:
                     SELECT child,relation,substitutions,proof FROM expansion_instance
                     WHERE parent=? ORDER BY child,substitutions""", (parent,))]
 
+    def structural_assignments(self, equation_id, *, start=0, limit=100):
+        """Inspect unconfirmed and rejected R8 combinations separately from the EC catalogue."""
+        from .agd_variant_space import variants
+
+        if not self._has_table("variant_space"):
+            raise ValueError("Expected the AGD R8 structural audit")
+        parent = self.get_annotation_equation(equation_id)["equation_id"]
+        return variants(self.db, parent, start, limit)
+
     def annotation_sides(self, equation_id):
         """Inspect both sides independently. The sign is not an assay direction."""
         from .agd_expand_sides import get_sides
