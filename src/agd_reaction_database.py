@@ -340,6 +340,11 @@ class AGDReactionDatabase:
                 WHERE source=? AND accession=? AND decision='new_instance'""", (source, accession)).fetchone()
             if original:
                 target, decision = original[0], "verified_full_column"
+        if not target and self._has_table("domain_original"):
+            original = self.db.execute("""SELECT equation_id FROM domain_original
+                WHERE source=? AND accession=?""", (source, accession)).fetchone()
+            if original:
+                target, decision = original[0], "verified_original_drawing"
         return dict(source=source, accession=accession, decision=decision,
                     equation=self.get_annotation_equation(target) if target else None,
                     instances=self.find_structural_instances(target) if target else [])
@@ -438,19 +443,52 @@ class AGDReactionDatabase:
         if not self._has_table("boundary_outcome"):
             raise ValueError("Expected an AGD R14 decision ledger")
         rid = self.get_annotation_equation(equation_id)["equation_id"]
-        table = "witness_outcome" if self._has_table("witness_outcome") else "boundary_outcome"
+        table = next(t for t in ("domain_outcome", "witness_outcome", "boundary_outcome") if self._has_table(t))
         row = self.db.execute(f"SELECT * FROM {table} WHERE id=?", (rid,))
         result = dict(zip((v[0] for v in row.description), row.fetchone(), strict=True))
         result["detail"] = json.loads(result["detail"])
         return result
 
     def get_structure_assignment(self, assignment_id):
-        """Get a distinct explicit chemical drawing and its separate parent decisions."""
+        """Get a stored chemical drawing and all of its materialized origins."""
         from .agd_witness_registry import read_assignment
 
         if not self._has_table("witness_variant"):
             raise ValueError("Expected an AGD R15 structure registry")
+        if self._has_table("domain_record"):
+            from .agd_domain_indexed import read_record
+
+            if result := read_record(self.db, assignment_id):
+                return result
         return read_assignment(self.db, assignment_id)
+
+    def get_structure_address(self, address):
+        """Reproduce any one R11 address, including a rejection or a very large ordinal."""
+        from .agd_replay_assignments import page
+
+        if not self._has_table("replay_space"):
+            raise ValueError("Expected the AGD R11 address space")
+        match = re.fullmatch(r"R11:([^@]+)@(0|[1-9][0-9]*)", address)
+        if not match:
+            raise ValueError("Expected R11:<parent>@<zero-based ordinal>")
+        data = page(self.db, match[1], start=int(match[2]), limit=1)
+        if not data["items"] or data["items"][0]["id"] != address:
+            raise KeyError(address)
+        return data["items"][0]
+
+    def structural_domain(self, parent):
+        """Get the exact screening bounds and passing digits, independent of EC."""
+        if not self._has_table("domain_factor"):
+            raise ValueError("Expected the AGD R16 factor ledger")
+        row = self.db.execute("""SELECT f.decision,f.detail,s.detail FROM domain_factor f
+            JOIN domain_space s USING(parent) WHERE f.parent=?""", (parent,)).fetchone()
+        if not row:
+            raise KeyError(parent)
+        status, screen, sources = row
+        addresses = {i: child for i, child in self.db.execute(
+            "SELECT ordinal,child FROM domain_address WHERE parent=? AND decision='exact'", (parent,))}
+        return dict(parent=parent, decision=status, screening=json.loads(screen),
+                    source_scope=json.loads(sources), exact_children=addresses)
 
     def find_generic_instances(self, *, parent_id=None, ec=None):
         """List inherited annotations, including links to reused native equations.
