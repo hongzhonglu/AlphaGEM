@@ -307,6 +307,42 @@ class AGDReactionDatabase:
             raise ValueError("Expected an AGD R6 annotation database")
         return get_annotation_equation(self.db, equation_id)
 
+    def find_source_annotations(self, source, accession):
+        """Resolve a verified original equation, even when it has no EC.
+
+        A historical accession alone is not proof of equation identity.
+        Children are structural instances, not asserted source synonyms.
+        """
+        if not self._has_table("expansion_instance"):
+            raise ValueError("Expected the AGD R7 evidence release")
+        row = self.db.execute("""SELECT equation_id,decision FROM annotation_source
+            WHERE source=? AND accession=?""", (source, accession)).fetchone()
+        if row is None:
+            raise KeyError((source, accession))
+        target, decision = row
+        return dict(source=source, accession=accession, decision=decision,
+                    equation=self.get_annotation_equation(target) if target else None,
+                    instances=self.find_structural_instances(target) if target else [])
+
+    def find_structural_instances(self, equation_id):
+        """Return R7 concrete children with their substitution evidence."""
+        if not self._has_table("expansion_instance"):
+            raise ValueError("Expected the AGD R7 evidence release")
+        parent = self.get_annotation_equation(equation_id)["equation_id"]
+        return [dict(parent=parent, equation=self.get_annotation_equation(child),
+                     relation=relation, substitutions=json.loads(change), proof=json.loads(proof))
+                for child, relation, change, proof in self.db.execute("""
+                    SELECT child,relation,substitutions,proof FROM expansion_instance
+                    WHERE parent=? ORDER BY child,substitutions""", (parent,))]
+
+    def annotation_sides(self, equation_id):
+        """Inspect both sides independently. The sign is not an assay direction."""
+        from .agd_expand_sides import get_sides
+
+        if not self._has_table("expansion_side"):
+            raise ValueError("Expected the AGD R7 evidence release")
+        return get_sides(self.db, self.get_annotation_equation(equation_id)["equation_id"])
+
     def find_generic_instances(self, *, parent_id=None, ec=None):
         """List inherited annotations, including links to reused native equations.
 
