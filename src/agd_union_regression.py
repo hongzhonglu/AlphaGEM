@@ -31,7 +31,8 @@ def _index(old, new, frozen):
             bridge[rid] = eq
     if bridge.keys() != opened or any(bridge[a] != bridge[t] for a, t in aliases.items()):
         raise ValueError("Incomplete or inconsistent legacy projection")
-    ready = dict(new.execute("SELECT id,ez_ready FROM annotation_equation WHERE partition='metabolic'"))
+    from .agd_union_interface import _display_table
+    ready = dict(new.execute(f"SELECT id,ez_ready FROM {_display_table(new)} WHERE partition='metabolic'"))
     if not all(ready.get(bridge[k]) in (0, 1) for k in matrix):
         raise ValueError("Legacy metabolic equation missing or assigned to another partition")
     indexes = {scope: defaultdict(set) for scope in _SCOPES}

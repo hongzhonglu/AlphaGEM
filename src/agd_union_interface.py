@@ -25,7 +25,8 @@ _IONIC = "AGD v2.7-R10"
 _REPLAYED = "AGD v2.7-R11"
 _POSITION = "AGD v2.7-R12"
 _RECOVERED = "AGD v2.7-R13"
-_RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED)
+_BOUNDARY = "AGD v2.7-R14"
+_RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED, _BOUNDARY)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -197,7 +198,7 @@ def _verify(db, digest, release=_RELEASE):
         if release in _RELEASES[6:]:
             added += """ EXCEPT SELECT equation_id,ec FROM agd.position_transport_trial
                           WHERE decision IN ('r12_transport','r12_transport_member')"""
-        if release == _RECOVERED:
+        if release in _RELEASES[7:]:
             added += " EXCEPT SELECT equation_id,ec FROM agd.recovery_ec WHERE decision='r13_current'"
         if db.execute("""SELECT equation_id,ec FROM agd.annotation_lookup
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_ec
@@ -226,7 +227,7 @@ def _verify(db, digest, release=_RELEASE):
         if db.execute("""SELECT equation_id,ec FROM agd.position_scope WHERE withheld
                 EXCEPT SELECT equation_id,ec FROM agd.annotation_lookup WHERE scope_conflict LIMIT 1""").fetchone():
             raise ValueError("R12 contradicted cargo misclassified")
-    if release == _RECOVERED:
+    if release in _RELEASES[7:]:
         for table, n in (("recovery_label", 35), ("recovery_centre", 645),
                          ("recovery_missing_parent", 1173), ("recovery_missing", 903)):
             if db.execute(f"SELECT count(*) FROM agd.{table}").fetchone()[0] != n:
@@ -235,6 +236,22 @@ def _verify(db, digest, release=_RELEASE):
                 EXCEPT SELECT id FROM agd.annotation_equation WHERE strict_structure=1 AND flux_id IS NULL
                 AND kind='derived' LIMIT 1""").fetchone():
             raise ValueError("Incorrect R13 catalogue status")
+    if release == _BOUNDARY:
+        for table, n in (("boundary_identity", 505), ("boundary_coordination", 435),
+                         ("boundary_pmf", 613), ("boundary_outcome", 70329),
+                         ("boundary_pair", 16), ("boundary_original", 9)):
+            if db.execute(f"SELECT count(*) FROM agd.{table}").fetchone()[0] != n:
+                raise ValueError("Incomplete R14 audit: " + table)
+        expected = """SELECT e.equation_id,e.ec FROM agd.annotation_lookup e JOIN agd.boundary_coordination c
+            ON e.equation_id=c.parent WHERE c.decision='symmetric' AND NOT e.scope_conflict AND NOT e.unverified_only"""
+        actual = "SELECT equation_id,ec FROM agd.boundary_pair"
+        if any(db.execute(q + " LIMIT 1").fetchone() for q in
+               (expected + " EXCEPT " + actual, actual + " EXCEPT " + expected)):
+            raise ValueError("Missing or extraneous R14 label decision")
+        if db.execute("""SELECT e.equation_id FROM agd.annotation_lookup e
+                JOIN agd.boundary_pair p USING(equation_id,ec)
+                WHERE p.ready!=e.ez_ready OR NOT e.strict_structure LIMIT 1""").fetchone():
+            raise ValueError("Changed R14 source scope")
     if content_digest(list(db.execute(_ALIASES))) != _ALIAS_DIGEST:
         raise ValueError("Different R6 EC normalization")
     _compare(db, "annotation_pair", _PAIR.format(prefix="agd."))

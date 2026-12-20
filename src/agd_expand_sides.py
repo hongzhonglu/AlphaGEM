@@ -171,8 +171,10 @@ def build_sides(db: sqlite3.Connection) -> dict:
 def get_sides(db: sqlite3.Connection, equation_id: str) -> list[dict]:
     """Return the original negative and positive columns, not a direction decision."""
     result = []
-    for side, status, raw in db.execute("""
-        SELECT side,status,detail FROM expansion_side WHERE equation_id=? ORDER BY side
+    table = ("boundary_active_side" if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='boundary_active_side'").fetchone() else "expansion_side")
+    for side, status, raw in db.execute(f"""
+        SELECT side,status,detail FROM {table} WHERE equation_id=? ORDER BY side
     """, (equation_id,)):
         detail = json.loads(raw)
         detail["graphs"] = {mid: db.execute("SELECT smiles FROM annotation_compound WHERE id=?",
