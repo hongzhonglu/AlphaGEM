@@ -21,7 +21,8 @@ _RELEASE = "AGD v2.7-R6"
 _EXPANDED = "AGD v2.7-R7"
 _VARIANTS = "AGD v2.7-R8"
 _RECONCILED = "AGD v2.7-R9"
-_RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED)
+_IONIC = "AGD v2.7-R10"
+_RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -158,17 +159,17 @@ def _compare(db, name, expected):
 def _verify(db, digest, release=_RELEASE):
     if dict(db.execute("SELECT key,value FROM meta")) != _metadata(digest, release):
         raise ValueError("AGD EC index metadata mismatch")
-    if release in (_EXPANDED, _VARIANTS, _RECONCILED) and db.execute(
+    if release in (_EXPANDED, _VARIANTS, _RECONCILED, _IONIC) and db.execute(
             "SELECT count(*) FROM agd.expansion_decision").fetchone()[0] != 67184:
         raise ValueError("Missing R7 reaction ledger")
-    if release in (_VARIANTS, _RECONCILED) and (db.execute(
+    if release in (_VARIANTS, _RECONCILED, _IONIC) and (db.execute(
             "SELECT count(*) FROM agd.variant_decision").fetchone()[0] != 69085
             or db.execute("""SELECT count(*) FROM agd.r8_ec_decision
                 WHERE equation_id NOT GLOB 'V8r_*'""").fetchone()[0] != 38396
             or db.execute("""SELECT id FROM agd.annotation_equation WHERE id GLOB 'V8r_*'
                 EXCEPT SELECT equation_id FROM agd.r8_ec_decision LIMIT 1""").fetchone()):
         raise ValueError("Incomplete R8 reaction or EC audit")
-    if release in (_VARIANTS, _RECONCILED):
+    if release in (_VARIANTS, _RECONCILED, _IONIC):
         for table, expected in (("variant_fragment_molecule", 404), ("variant_space", 16762),
                                 ("variant_wildcard", 440), ("variant_wildcard_equation", 332)):
             if db.execute(f"SELECT count(*) FROM agd.{table}").fetchone()[0] != expected:
@@ -176,7 +177,7 @@ def _verify(db, digest, release=_RELEASE):
         if db.execute("""SELECT mid FROM agd.variant_axis WHERE mode='missing_smiles'
                 EXCEPT SELECT mid FROM agd.variant_gap LIMIT 1""").fetchone():
             raise ValueError("Missing R8 gap dispositions")
-    if release == _RECONCILED:
+    if release in (_RECONCILED, _IONIC):
         for table, expected in (("reconcile_decision", 70050), ("reconcile_alias", 948),
                                 ("reconcile_ec", 40474), ("reconcile_stereo", 6214),
                                 ("reconcile_inorganic", 179), ("reconcile_inorganic_equation", 447),
@@ -187,6 +188,13 @@ def _verify(db, digest, release=_RELEASE):
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_ec
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_activity LIMIT 1""").fetchone():
             raise ValueError("Missing R9 EC decision")
+    if release == _IONIC:
+        if db.execute("SELECT count(*) FROM agd.ionic_decision").fetchone()[0] != 11218:
+            raise ValueError("Incomplete R10 structural audit")
+        if db.execute("""SELECT parent,target FROM agd.ionic_trial WHERE decision='verified_column'
+            EXCEPT SELECT parent,child FROM agd.expansion_instance
+            WHERE relation='r10_registered_ionic' LIMIT 1""").fetchone():
+            raise ValueError("Missing R10 registration")
     if content_digest(list(db.execute(_ALIASES))) != _ALIAS_DIGEST:
         raise ValueError("Different R6 EC normalization")
     _compare(db, "annotation_pair", _PAIR.format(prefix="agd."))

@@ -381,6 +381,30 @@ class AGDReactionDatabase:
                     ec_reviews=reviews, verified_activities=activities, split_checks=split,
                     inorganic=dict(decision=chemical[0], detail=json.loads(chemical[1])) if chemical else None)
 
+    def ionic_reconciliation(self, equation_id):
+        """Return the R10 joint checks without treating a parent as its own child."""
+        if not self._has_table("ionic_decision"):
+            raise ValueError("Expected the AGD R10 source audit")
+        rid = self.get_annotation_equation(equation_id)["equation_id"]
+        row = self.db.execute("SELECT decision,detail FROM ionic_decision WHERE parent=?", (rid,)).fetchone()
+        if row is None:
+            raise KeyError("Not an unresolved R9 parent: " + rid)
+        trials = [dict(target=target, decision=decision, detail=json.loads(detail))
+                  for target, decision, detail in self.db.execute(
+                      "SELECT target,decision,detail FROM ionic_trial WHERE parent=? ORDER BY target", (rid,))]
+        form = self.db.execute("SELECT decision,detail FROM ionic_phosphate WHERE parent=?", (rid,)).fetchone()
+        return dict(parent=rid, decision=row[0], detail=json.loads(row[1]), trials=trials,
+                    phosphate=dict(decision=form[0], detail=json.loads(form[1])) if form else None)
+
+    def alternative_assignments(self, equation_id, *, start=0, limit=100):
+        """Read separately numbered structural hypotheses, not EC or activity evidence."""
+        from .agd_ionic_assignments import page
+
+        if not self._has_table("ionic_assignment"):
+            raise ValueError("Expected the AGD R10 assignment ledger")
+        rid = self.get_annotation_equation(equation_id)["equation_id"]
+        return page(self.db, rid, start=start, limit=limit)
+
     def find_generic_instances(self, *, parent_id=None, ec=None):
         """List inherited annotations, including links to reused native equations.
 
