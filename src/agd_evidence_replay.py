@@ -62,7 +62,7 @@ def _validate(db, base):
     return n
 
 
-def _statistics(db, stage, *, position=False):
+def _statistics(db, stage, *, position=False, expected_parents=(16762, 5322)):
     tables = ("space", "trial", "assignment", "origin", "match", "link_audit", "origin_audit",
               "ec", "ec_source", "ec_gap", "ccd", "ccd_member", "form", "active_instance")
     for name in (("active_instance",) if position else tables):
@@ -112,8 +112,8 @@ def _statistics(db, stage, *, position=False):
     with (stage / "weak.csv").open(encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
     scoped = [r for r in rows if r["ec"] and r["partition"] == "metabolic"]
-    if len(rows) != 16762 or len(scoped) != 5322:
-        raise ValueError("Wrong R10 weak-structure denominator")
+    if (len(rows), len(scoped)) != expected_parents:
+        raise ValueError("Wrong previous weak-structure denominator")
     stats["weak"] = dict(parents=len(rows), with_child=sum(int(r["children"]) > 0 for r in rows),
                          metabolic_labelled=len(scoped), compatible=sum(int(r["same_ec_strict"]) > 0 for r in scoped))
     return stats

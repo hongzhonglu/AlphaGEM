@@ -213,7 +213,12 @@ class AGDReactionDatabase:
         return result
 
     def get_metabolite(self, metabolite_id):
-        return self._get("metabolite", metabolite_id)
+        record = self._get("metabolite", metabolite_id)
+        if self._has_table("witness_name"):
+            updated = self.db.execute("SELECT name FROM witness_name WHERE mid=?", (metabolite_id,)).fetchone()
+            if updated:
+                record["original_name"], record["name"] = record["name"], updated[0]
+        return record
 
     def get_reaction(self, reaction_id):
         try:
@@ -330,6 +335,11 @@ class AGDReactionDatabase:
                 WHERE source=? AND accession=?""", (source, accession)).fetchone()
             if original:
                 target, decision = original[0], "symmetric_primary"
+        if not target and self._has_table("witness_registration"):
+            original = self.db.execute("""SELECT child FROM witness_registration
+                WHERE source=? AND accession=? AND decision='new_instance'""", (source, accession)).fetchone()
+            if original:
+                target, decision = original[0], "verified_full_column"
         return dict(source=source, accession=accession, decision=decision,
                     equation=self.get_annotation_equation(target) if target else None,
                     instances=self.find_structural_instances(target) if target else [])
@@ -424,14 +434,23 @@ class AGDReactionDatabase:
         return page(self.db, rid, start=start, limit=limit)
 
     def annotation_decision(self, equation_id):
-        """Return the current resolution, EC scope and exact blocker for any R14 equation."""
+        """Return the current resolution, EC scope and exact blocker from R14 onwards."""
         if not self._has_table("boundary_outcome"):
             raise ValueError("Expected an AGD R14 decision ledger")
         rid = self.get_annotation_equation(equation_id)["equation_id"]
-        row = self.db.execute("SELECT * FROM boundary_outcome WHERE id=?", (rid,))
+        table = "witness_outcome" if self._has_table("witness_outcome") else "boundary_outcome"
+        row = self.db.execute(f"SELECT * FROM {table} WHERE id=?", (rid,))
         result = dict(zip((v[0] for v in row.description), row.fetchone(), strict=True))
         result["detail"] = json.loads(result["detail"])
         return result
+
+    def get_structure_assignment(self, assignment_id):
+        """Get a distinct explicit chemical drawing and its separate parent decisions."""
+        from .agd_witness_registry import read_assignment
+
+        if not self._has_table("witness_variant"):
+            raise ValueError("Expected an AGD R15 structure registry")
+        return read_assignment(self.db, assignment_id)
 
     def find_generic_instances(self, *, parent_id=None, ec=None):
         """List inherited annotations, including links to reused native equations.
