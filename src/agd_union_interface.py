@@ -47,10 +47,11 @@ _PRIMARY_CLASSES = "AGD v2.7-R32"
 _NEUTRAL_CLASSES = "AGD v2.7-R33"
 _CLASS_PATHS = "AGD v2.7-R34"
 _ONTOLOGY_MEMBERS = "AGD v2.7-R35"
+_UNLABELLED = "AGD v2.7-R36"
 _RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED,
              _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE, _CROSS, _DIRECT, _BROAD, _ACID, _PRIMARY,
              _CLAUSES, _PAIRED, _ALTERNATIVE, _SERIES, _RELATIVE, _PARENT, _DISCREPANCY, _CLASS_EDGES,
-             _PRIMARY_CLASSES, _NEUTRAL_CLASSES, _CLASS_PATHS, _ONTOLOGY_MEMBERS)
+             _PRIMARY_CLASSES, _NEUTRAL_CLASSES, _CLASS_PATHS, _ONTOLOGY_MEMBERS, _UNLABELLED)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -456,6 +457,24 @@ def _verify(db, digest, release=_RELEASE):
                      AND old.accession=r.accession AND old.parent=r.parent AND old.ec=r.ec)
                 ELSE 1 END) LIMIT 1""").fetchone():
             raise ValueError("Inconsistent R35 chemical evidence")
+    if release in _RELEASES[30:]:
+        for query in (
+            """SELECT id FROM agd.acid_outcome WHERE ec=''
+               EXCEPT SELECT origin FROM agd.unlabelled_route""",
+            """SELECT origin FROM agd.unlabelled_route
+               EXCEPT SELECT id FROM agd.acid_outcome WHERE ec=''""",
+            """SELECT origin FROM agd.unlabelled_route u LEFT JOIN agd.acid_outcome o ON o.id=u.member
+               WHERE u.member!='' AND (o.strict_structure IS NOT 1 OR o.partition IS NOT u.partition)""",
+            """SELECT member FROM agd.unlabelled_route WHERE member!=''
+               EXCEPT SELECT member FROM agd.unlabelled_term""",
+            """SELECT member FROM agd.unlabelled_family f LEFT JOIN agd.acid_outcome o ON f.member=o.id
+               WHERE o.ec IS NOT '' OR o.strict_structure IS NOT 1 OR o.partition IS NOT 'metabolic'
+                  OR json_type(f.detail,'$.ec') IS NOT 'null'
+                  OR json_extract(f.detail,'$.protein_inferred') IS NOT 0
+                  OR json_extract(f.detail,'$.flux_transfer') IS NOT 0""",
+        ):
+            if db.execute(query + " LIMIT 1").fetchone():
+                raise ValueError("Invalid EC-free structural routing: " + query)
     if release in _RELEASES[20:]:
         domain_eligible = "(SELECT equation_id,ec FROM agd.domain_eligible UNION SELECT * FROM agd.alternative_ready)"
         for query in (

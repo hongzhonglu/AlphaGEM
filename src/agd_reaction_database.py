@@ -657,9 +657,58 @@ class AGDReactionDatabase:
                 decision = state
             elif row is None:
                 raise KeyError((source, accession))
+        if source == "Rhea" and self._has_table("unlabelled_family"):
+            matches = self.find_unlabelled_equations(master=accession)
+            if matches:
+                recovery["unlabelled_members"] = matches
         return dict(source=source, accession=accession, decision=decision,
                     equation=self.get_annotation_equation(target) if target else None,
                     instances=self.find_structural_instances(target) if target else [], **recovery)
+
+    def find_unlabelled_equations(self, *, equation_id=None, metabolite_id=None, smiles=None,
+                                  master=None, partition=None):
+        """R36 exact lookups, independent of EC. These are not direction or activity calls.
+
+        An origin lacks an in-scope EC. Its separately registered strict child
+        can have its own EC. Never transfer that EC to the origin. SMILES use the
+        canonical isomeric form as stored, without protonation or tautomer edits.
+        """
+        if not self._has_table("unlabelled_route"):
+            raise ValueError("Expected an AGD R36 structural index")
+        if not any((equation_id, metabolite_id, smiles, master)):
+            raise ValueError("Provide an equation, metabolite, exact SMILES or a Rhea master")
+        if partition not in (None, "metabolic", "transport"):
+            raise ValueError("Unknown partition")
+        filters, params = [], []
+        if equation_id is not None:
+            filters.append("u.origin=?")
+            params.append(equation_id)
+        if partition is not None:
+            filters.append("u.partition=?")
+            params.append(partition)
+        if master is not None:
+            filters.append("u.member IN (SELECT member FROM unlabelled_family WHERE master=?)")
+            params.append(str(master))
+        if metabolite_id is not None or smiles is not None:
+            where = []
+            for field, value in (("mid", metabolite_id), ("smiles", smiles)):
+                if value is not None:
+                    where.append(field + "=?")
+                    params.append(value)
+            filters.append("u.member IN (SELECT member FROM unlabelled_term WHERE " + " AND ".join(where) + ")")
+        sql = """SELECT u.origin,u.member,u.partition,u.relation,o.structure
+                 FROM unlabelled_route u JOIN acid_outcome o ON o.id=u.origin WHERE """
+        result = []
+        for origin, member, part, relation, state in self.db.execute(
+                sql + " AND ".join(filters) + " ORDER BY u.origin,u.member", params):
+            families = [dict(master=code, family=family, evidence=json.loads(raw))
+                        for code, family, raw in self.db.execute(
+                            "SELECT master,family,detail FROM unlabelled_family WHERE member=? ORDER BY master",
+                            (member,))]
+            result.append(dict(origin=origin, member=member or None, partition=part, relation=relation,
+                               structure=state, classes=families, ec_transfer=False, direction_inferred=False,
+                               specific_activity_inferred=False))
+        return result
 
     def find_structural_instances(self, equation_id):
         """Return R7 concrete children with their substitution evidence."""
@@ -772,6 +821,8 @@ class AGDReactionDatabase:
         row = self.db.execute(f"SELECT * FROM {table} WHERE id=?", (rid,))
         result = dict(zip((v[0] for v in row.description), row.fetchone(), strict=True))
         result["detail"] = json.loads(result["detail"])
+        if not result.get("ec") and self._has_table("unlabelled_route"):
+            result["unlabelled_routes"] = self.find_unlabelled_equations(equation_id=rid)
         if "conditional_observations" in equation:
             result["conditional_observations"] = equation["conditional_observations"]
         if self._has_table("class_review"):
