@@ -186,8 +186,22 @@ def page(db, parent, start=0, limit=100):
     items = []
     positional = db.execute("SELECT 1 FROM sqlite_master WHERE name='position_origin'").fetchone()
     registry = db.execute("SELECT 1 FROM sqlite_master WHERE name='witness_origin'").fetchone()
+    domain = db.execute("SELECT 1 FROM sqlite_master WHERE name='domain_space'").fetchone()
+    if domain:
+        from .agd_domain_indexed import indexed_item, relabel, resolve
+        if mode == "indexed":
+            from .agd_witness_retry import _labels
+
+            labels = _labels(db)
+            relabel(specs, drawings, labels)
     with rdBase.BlockLogs():
         for i in range(start, min(size, start + limit)):
+            if domain and mode == "indexed":
+                item = dict(id=f"R11:{parent}@{i}", ordinal=i)
+                indexed_item(desc, specs, drawings, labels, item)
+                resolve(db, parent, item, children)
+                items.append(item)
+                continue
             record, trial, origin = _row(desc, specs, drawings, i)
             if mode == "explicit":
                 stored = db.execute("""SELECT t.decision,t.assignment_id,t.issues,o.terms,o.evidence,
@@ -241,9 +255,11 @@ def page(db, parent, start=0, limit=100):
                     item["verified_child"] = verified
             elif key in children and not desc["coupling"]:
                 item["verified_child"] = children[key]
+            if domain:
+                resolve(db, parent, item, children)
             items.append(item)
     return dict(parent=parent, release="R12" if positional else "R11", mode=mode, assignments=count,
-                **({"review": "R15"} if registry and mode == "explicit" else {}),
+                **({"review": "R16"} if domain else {"review": "R15"} if registry and mode == "explicit" else {}),
                 blockers=desc["blockers"],
                 edits=desc["edits"], protons=desc["protons"], coupling=desc["coupling"],
                 verified_children=sorted(children.values()), start=start, items=items,

@@ -27,8 +27,9 @@ _POSITION = "AGD v2.7-R12"
 _RECOVERED = "AGD v2.7-R13"
 _BOUNDARY = "AGD v2.7-R14"
 _WITNESS = "AGD v2.7-R15"
+_DOMAIN = "AGD v2.7-R16"
 _RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED,
-             _BOUNDARY, _WITNESS)
+             _BOUNDARY, _WITNESS, _DOMAIN)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -82,6 +83,10 @@ _TERMS = """
 _COMPOUNDS = """
     SELECT id,smiles FROM agd.annotation_compound WHERE id IN (SELECT metabolite_id FROM term)
 """
+
+
+_SUPPLEMENT = """SELECT DISTINCT ec,ec,'current',definition FROM agd.domain_supplement
+    WHERE decision='current_class_member' ORDER BY ec"""
 
 
 def _lookup(db, clause, values):
@@ -157,8 +162,9 @@ def _immutable(path):
 def _metadata(digest, release=_RELEASE):
     if release not in _RELEASES:
         raise ValueError("Unknown AGD annotation release")
+    normalization = _COVERAGE_RELEASE + (" + IUBMB R16 supplement" if release == _DOMAIN else "")
     return dict(schema="agd-ec-r6-v1", release=release, agd_sha256=digest,
-                ec_normalization=_COVERAGE_RELEASE, rdkit_version=rdBase.rdkitVersion)
+                ec_normalization=normalization, rdkit_version=rdBase.rdkitVersion)
 
 
 def _compare(db, name, expected):
@@ -207,8 +213,10 @@ def _verify(db, digest, release=_RELEASE):
                           WHERE decision IN ('r12_transport','r12_transport_member')"""
         if release in _RELEASES[7:]:
             added += " EXCEPT SELECT equation_id,ec FROM agd.recovery_ec WHERE decision='r13_current'"
-        if release == _WITNESS:
+        if release in _RELEASES[9:]:
             added += " EXCEPT SELECT equation_id,ec FROM agd.witness_ec WHERE decision='r15_member'"
+        if release == _DOMAIN:
+            added += " EXCEPT SELECT equation_id,ec FROM agd.domain_supplement WHERE decision='current_class_member'"
         if db.execute("""SELECT equation_id,ec FROM agd.annotation_lookup
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_ec
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_activity""" + added + " LIMIT 1").fetchone():
@@ -261,7 +269,7 @@ def _verify(db, digest, release=_RELEASE):
                 JOIN agd.boundary_pair p USING(equation_id,ec)
                 WHERE p.ready!=e.ez_ready OR NOT e.strict_structure LIMIT 1""").fetchone():
             raise ValueError("Changed R14 source scope")
-    if release == _WITNESS:
+    if release in _RELEASES[9:]:
         for table, n in (("witness_match", 24), ("witness_molecule_trial", 397),
                          ("witness_origin", 208326), ("witness_label", 107), ("witness_variant", 172723)):
             if db.execute(f"SELECT count(*) FROM agd.{table}").fetchone()[0] != n:
@@ -273,7 +281,31 @@ def _verify(db, digest, release=_RELEASE):
                 EXCEPT SELECT equation_id,ec FROM agd.annotation_lookup WHERE inherited_only AND ez_ready
                 AND NOT scope_conflict AND NOT unverified_only LIMIT 1""").fetchone():
             raise ValueError("Incorrect R15 membership")
-    if content_digest(list(db.execute(_ALIASES))) != _ALIAS_DIGEST:
+    aliases = list(db.execute(_ALIASES))
+    if release == _DOMAIN:
+        for table, n in (("domain_outcome", 70333), ("domain_terminal", 1132), ("domain_reference", 3525),
+                         ("domain_position", 137), ("domain_fragment", 314), ("domain_space", 498),
+                         ("domain_factor", 498), ("domain_pair", 12), ("domain_side", 66)):
+            if db.execute(f"SELECT count(*) FROM agd.{table}").fetchone()[0] != n:
+                raise ValueError("Incomplete R16 evidence: " + table)
+        expected = """SELECT e.equation_id,e.ec FROM agd.annotation_lookup e JOIN agd.domain_terminal t
+            ON e.equation_id=t.parent WHERE t.decision='verified' AND NOT e.scope_conflict
+            AND NOT e.unverified_only AND NOT e.inherited_only"""
+        actual = "SELECT equation_id,ec FROM agd.domain_pair"
+        for q in (expected + " EXCEPT " + actual, actual + " EXCEPT " + expected,
+                  """SELECT id FROM agd.annotation_equation EXCEPT SELECT id FROM agd.domain_outcome""",
+                  """SELECT e.equation_id FROM agd.annotation_lookup e JOIN agd.domain_pair p USING(equation_id,ec)
+                     LEFT JOIN agd.domain_eligible a USING(equation_id,ec)
+                     WHERE e.ez_ready!=(a.ec IS NOT NULL) OR NOT e.strict_structure""",
+                  """SELECT equation_id,ec FROM agd.domain_supplement WHERE decision='current_class_member'
+                     EXCEPT SELECT reaction_id,ec FROM ec_specific"""):
+            if db.execute(q + " LIMIT 1").fetchone():
+                raise ValueError("Incorrect R16 coverage: " + q)
+        updated = set(db.execute(_SUPPLEMENT))
+        if not updated or not updated.issubset(aliases):
+            raise ValueError("Missing current IUBMB label")
+        aliases = [row for row in aliases if row not in updated]
+    if content_digest(aliases) != _ALIAS_DIGEST:
         raise ValueError("Different R6 EC normalization")
     _compare(db, "annotation_pair", _PAIR.format(prefix="agd."))
     _compare(db, "term", _TERMS)
@@ -302,6 +334,8 @@ def build_index(master: Path, frozen: Path, target: Path, *, release=_RELEASE) -
             with db:
                 db.executemany("INSERT INTO meta VALUES (?,?)", _metadata(digest, release).items())
                 db.executemany("INSERT INTO ec_alias VALUES (?,?,?,?)", aliases)
+                if release == _DOMAIN:
+                    db.execute("INSERT INTO ec_alias " + _SUPPLEMENT)
                 db.execute("INSERT INTO annotation_pair " + _PAIR.format(prefix="agd."))
                 db.execute("INSERT INTO term " + _TERMS)
                 db.execute("INSERT INTO compound " + _COMPOUNDS)

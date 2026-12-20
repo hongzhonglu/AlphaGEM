@@ -1,5 +1,79 @@
 # AGD: closed R-derived annotations
 
+## R16: structural domains and source coverage
+
+Use the unmodified R15 catalogue and the original snapshot tree. Besides R15
+inputs this requires the R14 `source-review` archive and the R16
+`cc-extra` and `source-audit/authority_manifest.json` bundles under
+`outputs/agd-structure-domains-20261220`. The builder checks the frozen
+inputs, keeps the signed columns and flux permissions and replays the
+18 archives and both 100-case evaluation modes.
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_domain_resolution \
+    --resource-root . --output /path/to/new/AGD-v2.7-R16
+```
+
+```python
+from src.agd_reaction_database import AGDReactionDatabase
+
+with AGDReactionDatabase("/path/to/new/AGD-v2.7-R16/alphagem_master.sqlite") as db:
+    parent = "AGDr_0038397"
+    decision = db.annotation_decision(parent)
+    space = db.structural_domain(parent)
+    for ordinal, child in space["exact_children"].items():
+        item = db.get_structure_address(f"R11:{parent}@{ordinal}")
+        assert item["verified_child"] == child
+        graph = db.get_structure_assignment(item["assignment_id"])
+    source = db.find_source_annotations("MNX", "MNXR108587")
+    sides = db.annotation_sides(source["equation"]["id"])
+```
+
+`outcome.csv` and `domain_outcome` cover **all** equations. A label is
+unnecessary for AGD ID and verified original lookup. `verified_equation`
+identifies an existing original, including addresses duplicated by
+symmetry. `verified_child` is a separately registered structure. A
+parent–child link records evidence; it does not copy ECs, gene assignments,
+directions or bounds. The 33 repaired originals, 12 positional links and
+13 component links do not increase the catalogue size. The original raw
+tables and R15 ledgers remain historical snapshots.
+
+`drawing.csv` contains the 172,761 stored, normalized signatures. Its
+`origin.csv` contains all 208,326 explicit addresses and five independently
+verified large-space addresses. A bare signature does not encode a parent
+or certify its provenance. Use `get_structure_address` with the returned
+`R11:` ID for on-demand addresses, including rejected choices. Only stored
+signatures support `get_structure_assignment`. Address ordinals are
+zero-based; use integers or decimal strings, never floating point.
+
+`factor.csv` records the 498 indexed spaces, including those with registered
+children. A digit denotes a distinct choice on a single molecular axis,
+shared by all occurrences of that solute. R16 screens axes up to 4,096
+choices, retaining the original R11 indexing boundary of 1,024. Counts
+refer to **addresses**, not unique structures. They account for fixed
+participants, repeated molecules, same-site collisions, corrected labels
+and published members. A screen pass does not resolve proton coupling or
+provide joint source evidence. For a partial screen, `passed=null` and
+`undetermined` bounds the remaining space prior to inverse lookup.
+`detail.factor.remaining_after_witnesses`, when present in the outcome,
+removes exact addresses proven separately. `space.csv` describes the earlier
+replay-form witnesses, not the entire external source inventory.
+
+Use `pair.csv` to inspect the 12 existing EC links on repaired originals,
+`authority.csv` and `supplement.csv` for the independent IUBMB and KEGG
+checks, and `reference.csv` and `block.csv` for the Swiss-Prot activity
+review. The IUBMB addition supplements the immutable ExPASy alias list.
+It verifies an enzyme class; the concrete member comes from a separate
+KEGG equation. Neither a protein-wide EC nor a second activity in the
+same record counts as evidence for another reaction. Only the per-equation
+`detail.handoff_ec` and paired `ec.sqlite` view `ec_specific` indicate
+eligibility for request preparation. Keep the master, EC index and
+`summary.json` together. No assay direction, inference or flux is assigned.
+
+For this release, `weak.csv` measures change against R15's weak parents.
+Use `without_strict_instance.csv` and `without_ec.csv` for current gaps.
+These lists overlap.
+
 ## R15: molecular evidence and alternatives
 
 R15 reads the frozen R14 master, registration receipts, original chemistry
