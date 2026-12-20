@@ -1,5 +1,45 @@
 # AGD: closed R-derived annotations
 
+## R13: source recovery
+
+Use the frozen R12 release, R5 and original evaluation inputs, and pinned
+ChEBI, MNX, ModelSEED and ENZYME resources. The R11 routing receipts and
+R12 address space remain unchanged.
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_structure_recovery \
+    --resource-root . --output /path/to/new/AGD-v2.7-R13
+```
+
+The new `instance.csv` records only the current changes; `active_instance.csv`
+lists all current parent–child relationships. A ligand cross-reference,
+formula, unassigned stereo centre or optical sign cannot determine a graph.
+Use `label.csv`, `centre_trial.csv`, `inverse.csv` and `missing_parent.csv`
+to inspect rejected as well as accepted records. Nonblocking structure
+combinations still use R12 pagination; parent-specific source recoveries
+are accessible through `find_structural_instances` even for blocked spaces.
+
+`registration.csv` identifies newly registered structural forms of original
+closed equations. Before registration, require the same compound accession,
+an independently recorded matching graph, exact InChI round trip, signed
+stoichiometry and balance; check the existing catalogue for exact and
+proton-equivalent duplicates. A number in the parent does not transfer
+automatically. `r13_current` requires a current original classification and
+an exact ENZYME main equation. Otherwise the strict form is available by
+source ID without an EC.
+
+```python
+from src.agd_reaction_database import AGDReactionDatabase
+
+with AGDReactionDatabase("/path/to/new/AGD-v2.7-R13/alphagem_master.sqlite") as db:
+    r = db.find_source_annotations("Rhea", "86815")
+    sides = db.annotation_sides(r["equation"]["id"])
+```
+
+The reference pool, original records and all earlier EC evidence remain
+available. `regression/r12*_changes.csv` compares all four R12 retrieval
+scopes using the same frozen calls. Counts do not measure enzyme activity.
+
 ## R12: positions and transport
 
 Use the frozen R11 release, its R5 evaluation inputs, normalizer and the

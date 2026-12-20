@@ -320,6 +320,11 @@ class AGDReactionDatabase:
         if row is None:
             raise KeyError((source, accession))
         target, decision = row
+        if not target and self._has_table("recovery_registration"):
+            recovered = self.db.execute("""SELECT child FROM recovery_registration
+                WHERE source=? AND accession=? AND decision='new_instance'""", (source, accession)).fetchone()
+            if recovered:
+                target, decision = recovered[0], "recovered_primary"
         return dict(source=source, accession=accession, decision=decision,
                     equation=self.get_annotation_equation(target) if target else None,
                     instances=self.find_structural_instances(target) if target else [])

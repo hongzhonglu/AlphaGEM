@@ -24,7 +24,8 @@ _RECONCILED = "AGD v2.7-R9"
 _IONIC = "AGD v2.7-R10"
 _REPLAYED = "AGD v2.7-R11"
 _POSITION = "AGD v2.7-R12"
-_RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION)
+_RECOVERED = "AGD v2.7-R13"
+_RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -193,9 +194,11 @@ def _verify(db, digest, release=_RELEASE):
                 raise ValueError("Incomplete R9 audit: " + table)
         added = (""" EXCEPT SELECT equation_id,ec FROM agd.replay_ec
                     WHERE decision IN ('r11_current','r11_member')""" if release in _RELEASES[5:] else "")
-        if release == _POSITION:
+        if release in _RELEASES[6:]:
             added += """ EXCEPT SELECT equation_id,ec FROM agd.position_transport_trial
                           WHERE decision IN ('r12_transport','r12_transport_member')"""
+        if release == _RECOVERED:
+            added += " EXCEPT SELECT equation_id,ec FROM agd.recovery_ec WHERE decision='r13_current'"
         if db.execute("""SELECT equation_id,ec FROM agd.annotation_lookup
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_ec
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_activity""" + added + " LIMIT 1").fetchone():
@@ -215,7 +218,7 @@ def _verify(db, digest, release=_RELEASE):
         if db.execute("""SELECT equation_id,ec FROM agd.replay_ec WHERE decision='r11_member'
                 EXCEPT SELECT equation_id,ec FROM agd.annotation_lookup WHERE inherited_only LIMIT 1""").fetchone():
             raise ValueError("R11 membership misclassified")
-    if release == _POSITION:
+    if release in _RELEASES[6:]:
         for table, n in (("position_origin", 176492), ("position_match", 150),
                          ("position_transport_gap", 19311), ("position_transport_source", 88)):
             if db.execute(f"SELECT count(*) FROM agd.{table}").fetchone()[0] != n:
@@ -223,6 +226,15 @@ def _verify(db, digest, release=_RELEASE):
         if db.execute("""SELECT equation_id,ec FROM agd.position_scope WHERE withheld
                 EXCEPT SELECT equation_id,ec FROM agd.annotation_lookup WHERE scope_conflict LIMIT 1""").fetchone():
             raise ValueError("R12 contradicted cargo misclassified")
+    if release == _RECOVERED:
+        for table, n in (("recovery_label", 35), ("recovery_centre", 645),
+                         ("recovery_missing_parent", 1173), ("recovery_missing", 903)):
+            if db.execute(f"SELECT count(*) FROM agd.{table}").fetchone()[0] != n:
+                raise ValueError("Incomplete R13 source audit: " + table)
+        if db.execute("""SELECT child FROM agd.recovery_registration WHERE decision='new_instance'
+                EXCEPT SELECT id FROM agd.annotation_equation WHERE strict_structure=1 AND flux_id IS NULL
+                AND kind='derived' LIMIT 1""").fetchone():
+            raise ValueError("Incorrect R13 catalogue status")
     if content_digest(list(db.execute(_ALIASES))) != _ALIAS_DIGEST:
         raise ValueError("Different R6 EC normalization")
     _compare(db, "annotation_pair", _PAIR.format(prefix="agd."))

@@ -46,26 +46,26 @@ def _inclusive_counts(archives, cases, index):
     })
 
 
-def _compare_all(stage, archives, cases, before, after, prior, current):
+def _compare_all(stage, archives, cases, before, after, prior, current, previous="r11", version="r12"):
     result = {}
     for name in ("strict", "metabolic", "broad", "effective"):
         old, new = before[name], after[name]
         if name in {"strict", "metabolic"}:
             suffix = "_ez" if name == "strict" else ""
-            a, b = _expected(prior, "r11" + suffix), _expected(current, "r12" + suffix)
+            a, b = _expected(prior, previous + suffix), _expected(current, version + suffix)
         else:
             a, b = (_inclusive_counts(archives, cases, idx) for idx in (old, new))
-        prefix = "r11" if name == "strict" else "r11_" + name
+        prefix = previous if name == "strict" else previous + "_" + name
         key = "delta" if name == "strict" else name + "_delta"
         result[key] = _compare_scope(stage, prefix, archives, cases, old, new, a, b)
     return result
 
 
-def regression(root, base, master, folder):
+def regression(root, base, master, folder, *, pin=_R11, previous="r11", version="r12"):
     """Retain the R5 metabolic tables and compare R11/R12 pair sets in four scopes."""
     def compare(stage, archives, cases, old, new, prior, current):
         before = _scopes(Path(base).resolve() / "alphagem_master.sqlite", old)
         after = _scopes(Path(master).resolve(), new)
-        return _compare_all(stage, archives, cases, before, after, prior, current)
+        return _compare_all(stage, archives, cases, before, after, prior, current, previous, version)
 
-    return _publish(root, base, master, folder, _R11, "r12", compare)
+    return _publish(root, base, master, folder, pin, version, compare)
