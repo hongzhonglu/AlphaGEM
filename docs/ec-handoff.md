@@ -23,6 +23,15 @@ At the inclusive 0.4 cutoff the reader joins the **entire** EC scope in
 `ec_specific`, without consulting a Rhea parent or assigning a substrate
 direction. Input and resource errors stop publication.
 
+Alternatively supply `--index /path/to/AGD-v2.7-R6/ec.sqlite` with the
+[R6 master and manifest](agd-formula.md#r6-annotation-catalogue) alongside it.
+The mapping ledger then includes the whole EC evidence scope in
+`annotation_pair`, including transport, closed and inherited entries.
+Only rows marked `retrieved` in this ledger reach the request. Other statuses
+explain a missing strict structure, a scope conflict, an unverified EC or a
+transport equation. An inherited match remains a hypothesis about specificity.
+The original v2.7 index retains its own validator and semantics.
+
 - `function_scores.xlsx` and its TSV copy contain accepted and rejected scores.
   `protein_ec_evidence.tsv` records the origin of each vote. PLMSearch hit and
   aggregate tables and their manifest are retained alongside the scores.

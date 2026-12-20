@@ -1,0 +1,216 @@
+"""Read R6 annotation equations and project only strictly eligible pairs to EZ."""
+
+from contextlib import closing, contextmanager
+from fractions import Fraction
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+from tempfile import TemporaryDirectory
+
+from rdkit import rdBase
+
+from .agd_ec_coverage import _COVERAGE_RELEASE, open_coverage
+from .agd_ez_index import _check_destination
+from .ec_specificity import content_digest, file_digest
+
+
+_APP_ID = 0x41474436  # AGD6
+_RELEASE = "AGD v2.7-R6"
+_MASTER = "alphagem_master.sqlite"
+_INDEX = "ec.sqlite"
+# Verified ec_alias rows in the frozen AGD v2.7 coverage index.
+_ALIAS_DIGEST = "313921a92999ee25ff1f118a677fae8098e1ea7af49ab3846e2b3ebf0de1c4e8"
+_ALIASES = "SELECT ec,canonical_ec,reason,definition FROM ec_alias ORDER BY ec"
+
+# A single equation can have several ECs with different scopes. Do not
+# promote a conflicting link simply because another EC is eligible.
+_PAIR = """
+    SELECT ec, equation_id, evidence, inherited_only, unverified_only, scope_conflict, partition, kind,
+           strict_structure, ez_ready,
+           CASE WHEN scope_conflict=1 OR (ec LIKE '7.%' AND partition='metabolic') THEN 'scope_conflict'
+                WHEN unverified_only=1 THEN 'unverified_ec'
+                WHEN partition='transport' THEN 'transport'
+                WHEN strict_structure=0 THEN 'non_strict_structure'
+                WHEN ez_ready=0 THEN 'not_ez_ready'
+                ELSE 'retrieved' END AS result
+    FROM {prefix}annotation_lookup
+"""
+_SCHEMA = f"""
+PRAGMA application_id={_APP_ID};
+CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE ec_alias(ec TEXT PRIMARY KEY,canonical_ec TEXT,reason TEXT NOT NULL,
+                      definition TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE annotation_pair(
+    ec TEXT NOT NULL,reaction_id TEXT NOT NULL,basis TEXT NOT NULL,
+    inherited_only INTEGER NOT NULL CHECK(inherited_only IN (0,1)),
+    unverified_only INTEGER NOT NULL CHECK(unverified_only IN (0,1)),
+    scope_conflict INTEGER NOT NULL CHECK(scope_conflict IN (0,1)),
+    partition TEXT NOT NULL CHECK(partition IN ('metabolic','transport')),
+    kind TEXT NOT NULL,strict_structure INTEGER NOT NULL CHECK(strict_structure IN (0,1)),
+    ez_ready INTEGER NOT NULL CHECK(ez_ready IN (0,1)),result TEXT NOT NULL,
+    PRIMARY KEY(ec,reaction_id)
+) WITHOUT ROWID;
+CREATE INDEX by_target ON annotation_pair(reaction_id,result);
+CREATE VIEW ec_specific AS SELECT ec,reaction_id,basis,inherited_only FROM annotation_pair
+    WHERE result='retrieved';
+CREATE VIEW ec_gap AS SELECT ec,CASE WHEN count(DISTINCT result)=1 THEN min(result)
+    ELSE 'no_eligible_equation' END AS reason FROM annotation_pair GROUP BY ec
+    HAVING sum(result='retrieved')=0;
+CREATE TABLE compound(metabolite_id TEXT PRIMARY KEY,smiles TEXT NOT NULL CHECK(smiles!='')) WITHOUT ROWID;
+CREATE TABLE term(reaction_id TEXT NOT NULL,slot INTEGER NOT NULL,metabolite_id TEXT REFERENCES compound,
+    role INTEGER NOT NULL CHECK(role=0),coefficient TEXT NOT NULL,PRIMARY KEY(reaction_id,slot)) WITHOUT ROWID;
+"""
+_TERMS = """
+    SELECT t.equation_id,t.slot,t.mid,t.role,t.q
+    FROM agd.annotation_term t
+    WHERE t.equation_id IN (SELECT reaction_id FROM ec_specific)
+"""
+_COMPOUNDS = """
+    SELECT id,smiles FROM agd.annotation_compound WHERE id IN (SELECT metabolite_id FROM term)
+"""
+
+
+def _lookup(db, clause, values):
+    query = _PAIR.format(prefix="") + " WHERE " + clause + " ORDER BY ec,equation_id"
+    for row in db.execute(query, values):
+        ec, rid, evidence, inherited, unverified, conflict, part, kind, strict, ready, result = row
+        yield dict(ec=ec, equation_id=rid, evidence=evidence, inherited_only=bool(inherited),
+                   unverified_only=bool(unverified),
+                   scope_conflict=bool(conflict), partition=part, kind=kind, strict_structure=bool(strict),
+                   ez_ready=bool(ready), eligible=result == "retrieved", result=result)
+
+
+def _equation(db, rid):
+    row = db.execute("""
+        SELECT id,name,partition,kind,strict_structure,ez_ready,flux_id
+        FROM annotation_equation WHERE id=?
+    """, (rid,)).fetchone()
+    if row is None:
+        raise KeyError(rid)
+    _, name, part, kind, strict, ready, flux = row
+    terms = [
+        dict(slot=slot, metabolite_id=mid, role=role, coefficient=Fraction(q), name=label,
+             formula=formula, charge=charge, smiles=graph)
+        for slot, mid, role, q, label, formula, charge, graph in db.execute("""
+            SELECT t.slot,t.mid,t.role,t.q,c.name,c.formula,c.charge,c.smiles
+            FROM annotation_term t JOIN annotation_compound c ON c.id=t.mid
+            WHERE t.equation_id=? ORDER BY t.slot
+        """, (rid,))
+    ]
+    if not terms:
+        raise ValueError(f"Missing equation terms: {rid}")
+    return dict(id=rid, equation_id=rid, name=name, partition=part, kind=kind, terms=terms,
+                strict_structure=bool(strict), ez_ready=bool(ready), flux_id=flux)
+
+
+def find_annotation_equations(db, ec, *, partition=None, ez_only=False):
+    """Return all annotated equations for an exact canonical EC, including non-flux evidence."""
+    if not re.fullmatch(r"[1-7](?:\.[1-9][0-9]*){3}", ec):
+        raise ValueError("Expected a complete EC number")
+    if partition not in (None, "metabolic", "transport"):
+        raise ValueError("Expected metabolic or transport")
+    return [dict(_equation(db, row["equation_id"]), **row)
+            for row in _lookup(db, "ec=?", (ec,))
+            if (partition is None or row["partition"] == partition) and (not ez_only or row["eligible"])]
+
+
+def get_annotation_equation(db, identifier):
+    """Resolve retained aliases and expose each link's own scope and inheritance status."""
+    alias = db.execute("SELECT equation_id FROM annotation_alias WHERE old_id=?", (identifier,)).fetchone()
+    rid = alias[0] if alias else identifier
+    result = _equation(db, rid)
+    result["links"] = list(_lookup(db, "equation_id=?", (rid,)))
+    result["ecs"] = [r["ec"] for r in result["links"]]
+    return result
+
+
+def _immutable(path):
+    if any(os.path.lexists(str(path) + suffix) for suffix in ("-wal", "-journal")):
+        raise ValueError(f"Uncommitted SQLite changes: {path.name}")
+    return path.as_uri() + "?mode=ro&immutable=1"
+
+
+def _metadata(digest):
+    return dict(schema="agd-ec-r6-v1", release=_RELEASE, agd_sha256=digest,
+                ec_normalization=_COVERAGE_RELEASE, rdkit_version=rdBase.rdkitVersion)
+
+
+def _compare(db, name, expected):
+    """Compare every ordered value, including coefficient strings, across both databases."""
+    from itertools import zip_longest
+
+    left = db.execute(f"SELECT * FROM {name} ORDER BY 1,2")
+    right = db.execute(expected + " ORDER BY 1,2")
+    for a, b in zip_longest(left, right):
+        if a != b:
+            raise ValueError(f"R6 index differs from master: {name}")
+
+
+def _verify(db, digest):
+    if dict(db.execute("SELECT key,value FROM meta")) != _metadata(digest):
+        raise ValueError("R6 EC index metadata mismatch")
+    if content_digest(list(db.execute(_ALIASES))) != _ALIAS_DIGEST:
+        raise ValueError("Different R6 EC normalization")
+    _compare(db, "annotation_pair", _PAIR.format(prefix="agd."))
+    _compare(db, "term", _TERMS)
+    _compare(db, "compound", _COMPOUNDS)
+    if db.execute("PRAGMA main.foreign_key_check").fetchone() or db.execute("""
+        SELECT reaction_id FROM ec_specific EXCEPT SELECT reaction_id FROM term
+    """).fetchone():
+        raise ValueError("Incomplete R6 EC index")
+    return dict(db.execute("SELECT result,count(*) FROM annotation_pair GROUP BY result"))
+
+
+def build_index(master: Path, frozen: Path, target: Path) -> dict:
+    """Derive a standalone EC index while retaining the already verified normalizer."""
+    master, frozen = (Path(p).resolve(strict=True) for p in (master, frozen))
+    target = Path(target).absolute()
+    _check_destination(target)
+    target.parent.mkdir(exist_ok=True, parents=True)
+    digest = file_digest(master)
+    with open_coverage(frozen) as baseline:
+        aliases = list(baseline.execute(_ALIASES))
+    with TemporaryDirectory(dir=target.parent) as tmp:
+        staging = Path(tmp) / _INDEX
+        with closing(sqlite3.connect(staging, uri=True)) as db:
+            db.execute("ATTACH DATABASE ? AS agd", (_immutable(master),))
+            db.executescript(_SCHEMA)
+            with db:
+                db.executemany("INSERT INTO meta VALUES (?,?)", _metadata(digest).items())
+                db.executemany("INSERT INTO ec_alias VALUES (?,?,?,?)", aliases)
+                db.execute("INSERT INTO annotation_pair " + _PAIR.format(prefix="agd."))
+                db.execute("INSERT INTO term " + _TERMS)
+                db.execute("INSERT INTO compound " + _COMPOUNDS)
+            counts = _verify(db, digest)
+            ec, n, targets = db.execute("""
+                SELECT count(DISTINCT ec),count(*),count(DISTINCT reaction_id) FROM ec_specific
+            """).fetchone()
+        if file_digest(master) != digest:
+            raise ValueError("Master changed during R6 projection")
+        _check_destination(target)
+        staging.rename(target)
+    return dict(agd_sha256=digest, index_sha256=file_digest(target), rows_by_status=counts,
+                eligible_ec=ec, eligible_pairs=n, eligible_equations=targets)
+
+
+@contextmanager
+def open_handoff_index(path):
+    """Only a paired R6 release can bypass dispatch to the frozen v2.7 validator."""
+    path = Path(path).resolve(strict=True)
+    uri = _immutable(path)
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        if db.execute("PRAGMA application_id").fetchone()[0] == _APP_ID:
+            master = path.with_name(_MASTER)
+            summary = json.loads(path.with_name("summary.json").read_bytes())
+            if (path.name != _INDEX or summary.get("release") != _RELEASE or
+                    any(summary["output_sha256"].get(p.name) != file_digest(p) for p in (path, master))):
+                raise ValueError("R6 EC index or master disagrees with published release")
+            db.execute("ATTACH DATABASE ? AS agd", (_immutable(master),))
+            _verify(db, summary["output_sha256"][_MASTER])
+            db.execute("PRAGMA query_only=ON")
+            yield db
+            return
+    with open_coverage(path) as db:
+        yield db

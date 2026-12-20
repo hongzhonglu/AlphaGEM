@@ -44,7 +44,7 @@ def _column(terms, buckets):
     return key, tuple(sorted(roles)), slots, protons
 
 
-def _proof(left, right, graphs, spec):
+def _proof(left, right, graphs, spec, *, alternate=None):
     _, roles, source, protons = left
     _, native_roles, target, other = right
     for order in permutations(native_roles):
@@ -63,6 +63,11 @@ def _proof(left, right, graphs, spec):
             if graphs[mid] == graphs[native]:
                 continue
             status, replay = _form(graphs[mid], graphs[native], *spec[mid])
+            if status != "verified_form" and alternate and spec[mid][1] == spec[native][1]:
+                witness = alternate(graphs[mid], graphs[native])
+                if witness:
+                    edits.append(dict(source=mid, native=native, role=k, tautomer=witness))
+                    continue
             if status != "verified_form":
                 break
             delta = sum(e[-1] for e in replay["forward"])

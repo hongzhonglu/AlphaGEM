@@ -7,6 +7,7 @@ from functools import partial
 import json
 import os
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 
 from .ec_specificity import content_digest, file_digest, gene_id, read_sequences
@@ -45,8 +46,11 @@ def _equation(db, rid):
 
 def _map(db, passed, targets, directory):
     """One concrete request per gene × reaction; independent passing ECs stay distinct."""
+    from .agd_union_interface import _APP_ID
+
     equations, links, options = {}, defaultdict(list), {}
     reasons = Counter()
+    union = db.execute("PRAGMA application_id").fetchone()[0] == _APP_ID
     mapping = directory / "ec_reaction_mapping.tsv"
     with mapping.open("x", newline="", encoding="utf-8") as out:
         writer = csv.writer(out, delimiter="\t", lineterminator="\n")
@@ -56,21 +60,26 @@ def _map(db, passed, targets, directory):
             if gene not in targets or not 0.4 <= row["score"] <= 0.8:
                 raise ValueError("Invalid prescore handoff")
             if ec not in options:
-                options[ec] = db.execute(
-                    "SELECT reaction_id,basis FROM ec_specific WHERE ec=? ORDER BY reaction_id",
-                    (ec,)).fetchall()
+                query = ("SELECT reaction_id,basis,result FROM annotation_pair" if union else
+                         "SELECT reaction_id,basis,'retrieved' FROM ec_specific")
+                options[ec] = db.execute(query + " WHERE ec=? ORDER BY reaction_id", (ec,)).fetchall()
             base = [gene, ec, row["score"], ";".join(row["sources"])]
             if not options[ec]:
-                gap = db.execute("SELECT reason FROM ec_gap WHERE ec=?", (ec,)).fetchone()
+                gap = None if union else db.execute("SELECT reason FROM ec_gap WHERE ec=?", (ec,)).fetchone()
                 reason = gap[0] if gap else "no_specific_equation"
                 reasons[reason] += 1
                 writer.writerow([*base, "", "", reason])
                 continue
-            for rid, basis in options[ec]:
+            statuses = {option[2] for option in options[ec]}
+            if "retrieved" not in statuses:
+                reasons[next(iter(statuses)) if len(statuses) == 1 else "no_eligible_equation"] += 1
+            for rid, basis, status in options[ec]:
+                writer.writerow([*base, rid, basis, status])
+                if status != "retrieved":
+                    continue
                 if rid not in equations:
                     equations[rid] = _equation(db, rid)
                 links[gene, rid].append(ec)
-                writer.writerow([*base, rid, basis, "retrieved"])
     pairs = [dict(gene_id=g, reaction_id=r, ecs=sorted(ecs))
              for (g, r), ecs in sorted(links.items())]
     return pairs, equations, dict(reasons)
@@ -153,12 +162,12 @@ def main(argv=None):
     root, out = args.resource_root.resolve(), args.output_dir.absolute()
     if os.path.lexists(out):
         parser.error(f"Use a new output path: {out}")
-    from .agd_ec_coverage import open_coverage
+    from .agd_union_interface import open_handoff_index
     from .ec_reference import ECReference
     try:
         index_sha256 = file_digest(args.index)
         out.parent.mkdir(parents=True, exist_ok=True)
-        with open_coverage(args.index) as db, TemporaryDirectory(dir=out.parent) as tmp:
+        with open_handoff_index(args.index) as db, TemporaryDirectory(dir=out.parent) as tmp:
             ref = ECReference(args.ec_reference or root / DEFAULT_REFERENCE)
             work = args.work_dir
             if args.fasta is not None:
@@ -173,7 +182,7 @@ def main(argv=None):
             if file_digest(args.index) != index_sha256:
                 raise ValueError("EC index changed during request preparation")
             stage.rename(out)
-    except (KeyError, OSError, ValueError, RuntimeError) as exc:
+    except (KeyError, OSError, ValueError, RuntimeError, sqlite3.DatabaseError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2))
     return 0
