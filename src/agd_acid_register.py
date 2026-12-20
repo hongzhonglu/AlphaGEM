@@ -74,6 +74,39 @@ def _source(db, parent, source, accession, original, specs, proofs):
         raise ValueError("Unmatched source slot: " + parent)
 
 
+def _issuer(entry):
+    source, code = entry["source"], entry["accession"]
+    if source == "ChEBI":
+        return code.startswith("CHEBI:") and code[6:].isdigit()
+    if source == "KEGG":
+        from .agd_primary_kegg import _PIN
+
+        return (len(code) == 6 and code[0] == "C" and code[1:].isdigit()
+                and entry["form"] == "acid" and bool(entry.get("originals"))
+                and entry.get("manifest_sha256") == _PIN)
+    if source == "SABIO-RK":
+        from .agd_primary_sabio import _PIN, _PUB_PIN
+
+        pub = entry.get("pubchem") or {}
+        cid = str(pub.get("cid", ""))
+        drawing = entry.get("published_smiles") or (
+            cid.isdigit() and int(cid) > 0 and pub.get("originals") and pub.get("match") == "name_and_inchikey"
+            and pub.get("manifest_sha256") == _PUB_PIN)
+        return (code.isdigit() and entry["form"] == "acid" and bool(drawing)
+                and bool(entry.get("originals")) and entry.get("manifest_sha256") == _PIN)
+    if source == "VMH":
+        from .agd_primary_vmh import _PIN
+
+        return (bool(code) and entry["form"] == "acid" and entry.get("provenance") == "COBRA.papers/Recon3D_star"
+                and bool(entry.get("reaction_accession")) and bool(entry.get("originals"))
+                and entry.get("model_form", {}).get("ion_record_verified") is False
+                and entry.get("manifest_sha256") == _PIN)
+    if source == "MetaCyc":
+        return (bool(code) and entry["form"] == "acid" and bool(entry.get("reaction_accession"))
+                and bool(entry.get("fingerprint")) and entry.get("provenance") == "ModelSEED Structures/MetaCyc")
+    return False
+
+
 def _ion(spec, proof):
     """Full keys belong to their own drawing, never to an unobserved conjugate."""
     ion = _phosphate(spec[1:])
@@ -93,7 +126,7 @@ def _ion(spec, proof):
         g = spec[3] if acid else new[2]
         key = old_key if acid else new_key
         mol = _source_molecule(entry["graph"], entry["formula"], entry["charge"], g, key)
-        if (entry["source"] != "ChEBI" or not entry["accession"].startswith("CHEBI:")
+        if (not _issuer(entry)
                 or entry["form"] not in ("acid", "ion") or entry["inchikey"] != key
                 or not mol or entry["inchi"] != Chem.MolToInchi(mol)
                 or Chem.InchiToInchiKey(entry["inchi"]) != key):
@@ -211,11 +244,16 @@ def _existing(db, child, key, specs, currency):
     return drawings
 
 
-def _register(db):
-    for sql in _SCHEMA:
-        db.execute(sql)
+def _register(db, extend):
+    if not extend:
+        for sql in _SCHEMA:
+            db.execute(sql)
+    baseline, available = db.execute("SELECT count(*),coalesce(sum(ez_ready),0) FROM acid_equation").fetchone()
+    prior_compounds, = db.execute("SELECT count(*) FROM acid_compound").fetchone()
     currency = _currency(db)
     specs = {m: (n, f, z, g) for m, n, f, z, g in db.execute("SELECT * FROM finite_compound")}
+    if extend:
+        specs.update({m: (n, f, z, g) for m, n, f, z, g in db.execute("SELECT * FROM acid_compound")})
     proton, = [m for m, s in specs.items() if s[0] != "PMF" and s[1:] == ("H", 1, "[H+]")]
     graphs, known = defaultdict(list), defaultdict(list)
     for mid, spec in specs.items():
@@ -225,7 +263,8 @@ def _register(db):
         known[key].append((rid, strict))
     counts = Counter()
     for p, i, src, code, old, key, child, state, raw in db.execute("""SELECT * FROM acid_original
-            WHERE decision IN ('verified_normalization','registered') ORDER BY parent"""):
+            WHERE decision IN ('verified_normalization','registered')
+            AND parent NOT IN (SELECT parent FROM acid_added) ORDER BY parent"""):
         detail = json.loads(raw)
         if ((i, src, code, old, key) != tuple(detail[k] for k in (
                 "ordinal", "source", "accession", "source_chemical_key", "chemical_key"))
@@ -251,19 +290,20 @@ def _register(db):
                         protons=detail["protons"], annotation_transfer=False, flux_transfer=False,
                         evidence_basis=detail["evidence_basis"], original_decision=state)
         db.execute("INSERT INTO acid_added VALUES(?,?,?,?,?)",
-                   (p, child, "r22_ionic_normalization", dump(substitutions), dump(evidence)))
+                   (p, child, "r23_ionic_normalization" if extend else "r22_ionic_normalization",
+                    dump(substitutions), dump(evidence)))
     n, ready = db.execute("SELECT count(*),coalesce(sum(ez_ready),0) FROM acid_equation").fetchone()
     compounds, = db.execute("SELECT count(*) FROM acid_compound").fetchone()
-    return dict(links=sum(counts.values()), reused=counts["reused"], new_equations=n,
-                new_compounds=compounds, materials_ready=ready)
+    return dict(links=sum(counts.values()), reused=counts["reused"], new_equations=n - baseline,
+                new_compounds=compounds - prior_compounds, materials_ready=ready - available)
 
 
-def register(db):
+def register(db, *, extend=False):
     """Append a transaction-safe, origin-specific structural overlay only."""
     db.execute("SAVEPOINT acid_registry")
     try:
         with rdBase.BlockLogs():
-            return _register(db)
+            return _register(db, extend)
     except BaseException:
         db.execute("ROLLBACK TO acid_registry")
         raise

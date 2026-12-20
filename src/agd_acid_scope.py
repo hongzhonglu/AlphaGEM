@@ -223,7 +223,7 @@ def _checks(db, hits, primary, entries, parents, acids, relations, records, note
     return results
 
 
-def _save(db, parents, results):
+def _save(db, parents, results, extend=False):
     verdicts, labels, handoffs = defaultdict(Counter), defaultdict(set), defaultdict(set)
     for (rid, ec, code), (decision, info) in results.items():
         verdicts[rid][decision] += 1
@@ -240,8 +240,9 @@ def _save(db, parents, results):
                       labels=sorted(labels[rid]), handoff_ec=sorted(handoffs[rid]),
                       unsupported_parent_labels=sorted(inherited - labels[rid]))
         gaps.append((rid, status, dump(record)))
-    for sql in _SCHEMA:
-        db.execute(sql)
+    if not extend:
+        for sql in _SCHEMA:
+            db.execute(sql)
     db.executemany("INSERT INTO acid_gap VALUES(?,?,?)", gaps)
     db.executemany("INSERT INTO acid_scope VALUES(?,?,?,?,?)",
                    ((*k, state, dump(info)) for k, (state, info) in sorted(results.items())))
@@ -251,7 +252,7 @@ def _save(db, parents, results):
                 registered=sum(map(len, labels.values())), new_handoffs=sum(map(len, handoffs.values())))
 
 
-def audit(root, db):
+def audit(root, db, *, extend=False):
     """Search all ordinary primary equations, not only the acid's original ECs."""
     root = Path(root)
     pins = {path: direct._PINS_EXTRA[path] for path in (
@@ -261,6 +262,10 @@ def audit(root, db):
     definitions, clauses, notes = direct._definitions(text), direct._clauses(text), dict(direct._notes(text))
     with rdBase.BlockLogs():
         nodes, entries, parents, acids, wanted, buckets, sides = _inventory(db)
+        if extend:
+            covered = {rid for rid, in db.execute("SELECT equation_id FROM acid_gap")}
+            parents = {rid: rows for rid, rows in parents.items() if rid not in covered}
+            buckets = {key: ids - covered for key, ids in buckets.items() if ids - covered}
         hits, summary = broad._candidates(db, definitions, clauses, buckets, {})
         primary, _ = direct._originals(root, db, {c for _, _, c in hits})
         wanted.update(t["accession"] for source in primary.values() for t in source["participants"])
@@ -273,5 +278,5 @@ def audit(root, db):
         for _, info in results.values():
             for proof in info.get("equivalence_proof", {}).values():
                 if proof["cohort"] == "r20":
-                    proof["cohort"] = "r21"
-    return dict(_save(db, parents, results), sources=summary, sha256=pins)
+                    proof["cohort"] = "r22" if extend else "r21"
+    return dict(_save(db, parents, results, extend), sources=summary, sha256=pins)
