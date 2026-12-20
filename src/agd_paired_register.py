@@ -26,7 +26,7 @@ _SCHEMA = (
 )
 
 
-def _bind(db, term, specs, available):
+def _bind(db, term, specs, available, prefix="P25"):
     graph, formula, z = term["graph"], term["formula"], term["charge"]
     ids = set(term["exact"]) | available[graph]
     ids = {m for m in ids if specs[m][0] != "PMF"}
@@ -38,7 +38,7 @@ def _bind(db, term, specs, available):
         if (charge, old) != (z, graph) or _composition(f) != _composition(formula):
             raise ValueError("Inconsistent molecular assignment: " + mid)
     else:
-        mid = "P25m_" + digest(graph)
+        mid = prefix + "m_" + digest(graph)
         if mid in specs:
             raise ValueError("Duplicate molecule: " + mid)
         specs[mid] = term["name"], formula, z, graph
@@ -47,10 +47,10 @@ def _bind(db, term, specs, available):
     return [mid, term["role"], str(Fraction(term["q"]))]
 
 
-def _write_equation(db, item, specs, available, currency):
+def _write_equation(db, item, specs, available, currency, prefix="P25"):
     key = item["chemical_key"]
-    rid = "P25r_" + key
-    slots = [_bind(db, t, specs, available) for t in item["terms"]]
+    rid = prefix + "r_" + key
+    slots = [_bind(db, t, specs, available, prefix) for t in item["terms"]]
     drawings, sides = acid._sides(slots, key, specs, currency)
     if ([t[3] for t in drawings] != [t["graph"] for t in item["terms"]]
             or any(s[1] != 0 for s in slots)):

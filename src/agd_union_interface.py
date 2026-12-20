@@ -38,9 +38,10 @@ _PRIMARY = "AGD v2.7-R23"
 _CLAUSES = "AGD v2.7-R24"
 _PAIRED = "AGD v2.7-R25"
 _ALTERNATIVE = "AGD v2.7-R26"
+_SERIES = "AGD v2.7-R27"
 _RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED,
              _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE, _CROSS, _DIRECT, _BROAD, _ACID, _PRIMARY,
-             _CLAUSES, _PAIRED, _ALTERNATIVE)
+             _CLAUSES, _PAIRED, _ALTERNATIVE, _SERIES)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -242,6 +243,24 @@ def _verify(db, digest, release=_RELEASE):
         raise ValueError("AGD EC index metadata mismatch")
     withdrawals = ""
     domain_eligible = "agd.domain_eligible"
+    newer = ""
+    if release in _RELEASES[21:]:
+        newer = " EXCEPT SELECT equation_id,ec FROM agd.series_label WHERE ready"
+        for query in (
+            """SELECT equation_id,ec,ready FROM agd.series_label EXCEPT SELECT reaction_id,ec,ez_ready
+               FROM annotation_pair WHERE strict_structure AND inherited_only AND NOT scope_conflict""",
+            """SELECT equation_id,ec FROM agd.series_label INTERSECT SELECT equation_id,ec
+               FROM agd.series_prior_annotation_lookup""",
+            """SELECT l.equation_id FROM agd.series_label l JOIN agd.paired_source s USING(accession)
+               LEFT JOIN agd.paired_trial t USING(accession,equation_id)
+               WHERE t.chemical_key IS NOT json_extract(l.detail,'$.chemical_key')
+                  OR NOT EXISTS (SELECT 1 FROM json_each(s.detail,'$.source_ec') j WHERE j.value=l.ec)
+                  OR coalesce(json_extract(l.detail,'$.scope.decision'),'') NOT IN
+                     ('main_clause','reviewed_clause','verified_pair')
+                  OR (l.ready AND json_array_length(l.detail,'$.represented_by')!=0)""",
+        ):
+            if db.execute(query + " LIMIT 1").fetchone():
+                raise ValueError("Inconsistent R27 evidence: " + query)
     if release in _RELEASES[20:]:
         domain_eligible = "(SELECT equation_id,ec FROM agd.domain_eligible UNION SELECT * FROM agd.alternative_ready)"
         for query in (
@@ -256,7 +275,7 @@ def _verify(db, digest, release=_RELEASE):
                json_extract(detail,'$.column.test.residual') IS NOT '{}')""",
             """SELECT equation_id,ec FROM agd.annotation_lookup WHERE ez_ready
                EXCEPT SELECT equation_id,ec FROM agd.alternative_prior_annotation_lookup WHERE ez_ready
-               EXCEPT SELECT equation_id,ec FROM agd.alternative_ready""",
+               EXCEPT SELECT equation_id,ec FROM agd.alternative_ready""" + newer,
         ):
             if db.execute(query + " LIMIT 1").fetchone():
                 raise ValueError("Inconsistent R26 evidence: " + query)
@@ -309,6 +328,8 @@ def _verify(db, digest, release=_RELEASE):
             added += " EXCEPT SELECT equation_id,ec FROM agd.acid_label"
         if release in _RELEASES[19:]:
             added += " EXCEPT SELECT equation_id,ec FROM agd.paired_label"
+        if release in _RELEASES[21:]:
+            added += " EXCEPT SELECT equation_id,ec FROM agd.series_label"
         if db.execute("""SELECT equation_id,ec FROM agd.annotation_lookup
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_ec
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_activity""" + added + " LIMIT 1").fetchone():
@@ -449,6 +470,7 @@ def _verify(db, digest, release=_RELEASE):
             extra += " EXCEPT SELECT equation_id,ec FROM agd.paired_label WHERE ready"
         if release in _RELEASES[20:]:
             extra += " EXCEPT SELECT equation_id,ec FROM agd.alternative_ready"
+        extra += newer
         for table, n in (("cross_outcome", 70333), ("cross_bigg_source", 28301), ("cross_drawing", 22),
                          ("cross_unassigned", 162), ("cross_transport", 49), ("cross_parent", 217)):
             if db.execute(f"SELECT count(*) FROM agd.{table}").fetchone()[0] != n:
