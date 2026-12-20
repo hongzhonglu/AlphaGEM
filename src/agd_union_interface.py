@@ -45,10 +45,11 @@ _DISCREPANCY = "AGD v2.7-R30"
 _CLASS_EDGES = "AGD v2.7-R31"
 _PRIMARY_CLASSES = "AGD v2.7-R32"
 _NEUTRAL_CLASSES = "AGD v2.7-R33"
+_CLASS_PATHS = "AGD v2.7-R34"
 _RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED,
              _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE, _CROSS, _DIRECT, _BROAD, _ACID, _PRIMARY,
              _CLAUSES, _PAIRED, _ALTERNATIVE, _SERIES, _RELATIVE, _PARENT, _DISCREPANCY, _CLASS_EDGES,
-             _PRIMARY_CLASSES, _NEUTRAL_CLASSES)
+             _PRIMARY_CLASSES, _NEUTRAL_CLASSES, _CLASS_PATHS)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -418,6 +419,20 @@ def _verify(db, digest, release=_RELEASE):
         ):
             if db.execute(query + " LIMIT 1").fetchone():
                 raise ValueError("Invalid supplementary class: " + query)
+    if release in _RELEASES[28:]:
+        if db.execute("""SELECT 1 FROM agd.supplement_review r WHERE release='r34' AND decision='verified'
+             AND (json_extract(detail,'$.chemical_check') IS NOT 'verified'
+                 OR json_type(detail,'$.paths') IS NOT 'array' OR json_array_length(detail,'$.paths')=0
+                 OR json_extract(detail,'$.intermediate_conflicts') IS NOT '{}'
+                 OR json_extract(detail,'$.nearer_conflicts') IS NOT '{}'
+                 OR json_type(detail,'$.scope_evidence') IS NOT 'object'
+                 OR EXISTS (SELECT 1 FROM json_each(r.detail,'$.paths') p
+                            WHERE json_extract(p.value,'$.state') IS NOT 'verified'
+                            OR json_extract(p.value,'$.sign') IS NOT json_extract(r.detail,'$.sign')
+                            OR json_array_length(p.value,'$.links') < 2
+                            OR json_array_length(p.value,'$.links') IS NOT json_array_length(p.value,'$.checks')))
+             LIMIT 1""").fetchone():
+            raise ValueError("Incomplete R34 path evidence")
     if release in _RELEASES[20:]:
         domain_eligible = "(SELECT equation_id,ec FROM agd.domain_eligible UNION SELECT * FROM agd.alternative_ready)"
         for query in (
