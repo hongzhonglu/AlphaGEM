@@ -1,5 +1,55 @@
 # AGD: closed R-derived annotations
 
+## R18: original structures and indexed alternatives
+
+Build from the pinned R17 master, original archives, ChEBI, Rhea and the
+archived ModelSEED provenance files under
+`outputs/agd-source-domains-20261221/missing/` (paths and SHA-256 values
+in `src/agd_finite_missing.py`). Supply `--digits /path/to/digits.jsonl`
+to reuse only the exact pinned molecular replays. Without this option the
+builder regenerates the 1,449,984 replays using 24 local workers.
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_finite_resolution \
+    --resource-root . --output /path/to/new/AGD-v2.7-R18
+```
+
+```python
+from src.agd_reaction_database import AGDReactionDatabase
+
+with AGDReactionDatabase("/path/to/new/AGD-v2.7-R18/alphagem_master.sqlite") as db:
+    original = db.find_source_annotations("ModelSEED", "rxn04625")
+    decision = db.annotation_decision(original["equation"]["id"])
+    instances = db.find_structural_instances("AGDr_0037206")
+    domain = db.structural_domain("AGDr_0022086")
+    page = db.screened_addresses("AGDr_0022086", start=0, limit=5)
+    raw = db.get_structure_address(page["items"][0]["id"])
+```
+
+- `finite_outcome` and `outcome.csv` give current decisions. The 32 new
+  links in `added.csv` reuse strict registered forms for 17 parents.
+  `original.csv` and `repair.csv` describe one restored signed column and
+  its single molecular repair. The EC is already represented by a checked
+  ionic form. No new EC, model permission or gene association is granted.
+- `recovery` identifies a verified original and its structural receipt;
+  `related_recoveries` only locates related evidence. Non-unique or
+  rejected trials cannot redirect source IDs. A source's historical
+  assignment continues to take precedence.
+- `domain.csv` partitions the 498 indexed parents by structural screen:
+  316 countable nonempty, 31 excluded and 151 requiring individual replay.
+  `retained` means the address was not excluded in advance. In an
+  `on_demand` domain, `passed` counts only checked addresses and
+  `undetermined` counts the rest. Read each returned decision, including
+  proton coupling and rejection. Ranks skip known exclusions; the original
+  R11 addresses and their order are preserved. Counts are arbitrary-size
+  integers stored as decimal strings. Addresses are neither distinct graphs
+  nor evidence of biological activity.
+- `inverse_match.csv` documents whole-column comparisons with finite
+  reference sources. `legacy.csv` rechecks old generic links. Only exact
+  records with independently verified supporting evidence can be registered.
+  For EZ preparation use the matched R18 master and EC index; signed sides
+  are not a substrate-direction decision.
+
 ## R17: original forms and product positions
 
 Run against the pinned R16 database, ENZYME and original benchmark inputs.
