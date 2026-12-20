@@ -1,5 +1,74 @@
 # AGD: closed R-derived annotations
 
+## R11: structure and EC replay
+
+Use the unmodified R10 directory under `outputs/agd-ion-stereo-20261220`,
+the original R5 and R10 evaluation inputs, public chemistry snapshots,
+local Qwen3-8B files and the frozen v2.7 normalizer. From the repository
+root, in the AlphaGEM environment, prepare the separate CCD cache once:
+
+```python
+import sqlite3
+from pathlib import Path
+from contextlib import closing
+from src.agd_replay_ccd import fetch, RECEIPT
+from src.agd_replay_inventory import _R10
+
+root = Path.cwd()
+master = root / _R10 / "alphagem_master.sqlite"
+with closing(sqlite3.connect(master.as_uri() + "?mode=ro", uri=True)) as db:
+    receipt = fetch(root, db, root / "working/agd-replay/ccd")
+    assert receipt == RECEIPT
+```
+
+Reusing the pinned cache is preferable: an updated public CCD file requires
+a separate review. The model orders evidence checks only. No structure,
+label, reaction direction or flux bound is predicted by the model.
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_evidence_replay \
+    --resource-root . --work working/agd-replay --output /path/to/new/AGD-v2.7-R11
+```
+
+Keep `ec.sqlite`, `alphagem_master.sqlite` and `summary.json` together.
+The frozen R10 tables and open model pool are retained. For recovered rows
+the public reader and the closed export display the publisher's clause;
+the exact registered terms, not the title, define the specific molecule.
+Only `r11_current` (primary) and `r11_member` (inherited, a checked ChEBI
+member of a publisher class) can add EC evidence. Both are retrieval
+associations, **not** evidence of protein activity. See `ec_gap.csv` for
+each formerly unlabelled equation and `ec.csv` for all comparisons.
+
+```python
+from src.agd_reaction_database import AGDReactionDatabase
+
+with AGDReactionDatabase("/path/to/new/AGD-v2.7-R11/alphagem_master.sqlite") as db:
+    current = db.alternative_assignments("AGDr_0040649", start=0, limit=2)
+    instances = db.find_structural_instances("AGDr_0040649")
+    old = db.alternative_assignments("AGDr_0040649", historical=True)
+```
+
+For the 11,218 replayed parents both assignment readers use `R11:parent@ordinal`.
+`historical=True` restores the prior address space; ordinals are **not**
+interchangeable. Chemical signatures keep the prior `IA10_` namespace.
+Repeated solutes share a choice, including across compartments. Each changed
+terminal phosphate oxygen has a reversible H/charge edit and a local proton
+ledger. A change in transport coupling is never a registered link.
+
+- `space.csv`: every parent, its evidence route, drawing recipe and blockers.
+  Up to 1,024 combinations, `trial.csv` contains every address including
+  rejections. Larger products are addressed on demand, with both endpoints
+  checked at build time. An address count is not a count of valid molecules.
+- `assignment.csv` and `origin.csv`: unique complete drawings and their source
+  terms. A drawing, including one matching a CCD ligand, carries no EC,
+  direction, activity, GPR or flux. Do not add this count to the catalogue.
+- `match.csv`: signed whole-column checks against existing strict structures.
+  `active_instance.csv` excludes contradicted links without deleting original
+  R10 evidence. `link_audit.csv` and `origin_audit.csv` preserve the vetoes.
+- `regression/r10_changes.csv` and `r10_pilot_changes.csv` in that directory
+  compare the frozen annotations and strict retrievals, not model growth or
+  actual EZSpecificity scores.
+
 ## R10: ionic and structural alternatives
 
 Use the complete frozen R9 directory at

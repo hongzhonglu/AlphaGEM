@@ -329,19 +329,24 @@ class AGDReactionDatabase:
         if not self._has_table("expansion_instance"):
             raise ValueError("Expected the AGD R7 evidence release")
         parent = self.get_annotation_equation(equation_id)["equation_id"]
+        links = "replay_active_instance" if self._has_table("replay_space") else "expansion_instance"
         return [dict(parent=parent, equation=self.get_annotation_equation(child),
                      relation=relation, substitutions=json.loads(change), proof=json.loads(proof))
-                for child, relation, change, proof in self.db.execute("""
-                    SELECT child,relation,substitutions,proof FROM expansion_instance
+                for child, relation, change, proof in self.db.execute(f"""
+                    SELECT child,relation,substitutions,proof FROM {links}
                     WHERE parent=? ORDER BY child,substitutions""", (parent,))]
 
-    def structural_assignments(self, equation_id, *, start=0, limit=100):
-        """Inspect unconfirmed and rejected R8 combinations separately from the EC catalogue."""
+    def structural_assignments(self, equation_id, *, start=0, limit=100, historical=False):
+        """Inspect current combinations. historical=True returns original R8 addresses."""
         from .agd_variant_space import variants
 
         if not self._has_table("variant_space"):
             raise ValueError("Expected the AGD R8 structural audit")
         parent = self.get_annotation_equation(equation_id)["equation_id"]
+        if not historical and self._has_table("replay_space") and self.db.execute(
+                "SELECT 1 FROM replay_space WHERE parent=?", (parent,)).fetchone():
+            from .agd_replay_assignments import page
+            return page(self.db, parent, start, limit)
         return variants(self.db, parent, start, limit)
 
     def annotation_sides(self, equation_id):
@@ -396,13 +401,16 @@ class AGDReactionDatabase:
         return dict(parent=rid, decision=row[0], detail=json.loads(row[1]), trials=trials,
                     phosphate=dict(decision=form[0], detail=json.loads(form[1])) if form else None)
 
-    def alternative_assignments(self, equation_id, *, start=0, limit=100):
+    def alternative_assignments(self, equation_id, *, start=0, limit=100, historical=False):
         """Read separately numbered structural hypotheses, not EC or activity evidence."""
         from .agd_ionic_assignments import page
 
         if not self._has_table("ionic_assignment"):
             raise ValueError("Expected the AGD R10 assignment ledger")
         rid = self.get_annotation_equation(equation_id)["equation_id"]
+        if not historical and self._has_table("replay_space"):
+            from .agd_replay_assignments import page as replay_page
+            return replay_page(self.db, rid, start, limit)
         return page(self.db, rid, start=start, limit=limit)
 
     def find_generic_instances(self, *, parent_id=None, ec=None):
