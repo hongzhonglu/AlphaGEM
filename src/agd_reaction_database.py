@@ -312,19 +312,137 @@ class AGDReactionDatabase:
             raise ValueError("Expected an AGD R6 annotation database")
         return get_annotation_equation(self.db, equation_id)
 
+    @staticmethod
+    def _source_column(info, source, accession, key):
+        """Keep publisher sites distinct from the anonymous AGD roles."""
+        from .agd_ionic_assignments import _signature
+
+        originals = info.get("originals", [info])
+        records = [r for r in originals if (r["source"], r["accession"]) == (source, accession)]
+        if len(records) != 1 or info["annotation_transfer"] or info["chemical_key"] != key:
+            raise ValueError("Unverified primary source: " + accession)
+        record, = records
+        molecules = info["molecules"]
+        if "slots" in record:
+            molecules = {bid: molecules[mid] for mid, bid in record["slots"].items()}
+        terms = record["terms"]
+        signed = [[m, site, q, molecules[m]["graph"]] for m, site, q in terms]
+        if (not (sig := _signature(signed)) or sig[1] != key
+                or ("packet" in info and info["packet"]["terms"] != terms)
+                or any(molecules[m].get("site", site) != site for m, site, q in terms)
+                or (source == "BiGG" and any(not m.endswith("_" + site) for m, site, q in terms))):
+            raise ValueError("Changed publisher slots: " + accession)
+        return dict(source=source, accession=accession, terms=terms, molecules=molecules,
+                    chemical_key=key, annotation_transfer=False)
+
+    def _direct_receipt(self, table, source, accession, entry):
+        from .agd_ionic_assignments import _signature
+
+        p, i, replay_key, raw = entry
+        row = self.db.execute("""SELECT r.chemical_key,r.detail FROM direct_receipt r
+            JOIN replay_equation e ON e.id=r.parent AND e.strict_structure AND r.chemical_key=e.chemical_key
+            WHERE r.parent=? AND r.ordinal=?""", (p, i)).fetchone()
+        if not row:
+            raise ValueError("Missing active source registration: " + p)
+        key, data = row
+        proof, registration = json.loads(raw), json.loads(data)
+        original, replay = registration["terms"], registration["replay_terms"]
+        origin = dict(table=table, source=source, accession=accession, ordinal=i)
+        match = proof.get("match", "exact_column")
+        if table == "direct_parent" and (proof["replay_chemical_key"] != replay_key
+                                         or sorted(proof["original_terms"]) != sorted(original)
+                                         or (match == "reversible_ionic" and not proof.get("ledger"))):
+            raise ValueError("Changed parent form: " + accession)
+        if (origin not in registration["originals"] or proof["annotation_transfer"]
+                or registration["replay_key"] != replay_key or sorted(proof["terms"]) != sorted(replay)
+                or proof.get("source_chemical_key", proof.get("chemical_key")) != key
+                or (key != replay_key) != (match == "reversible_ionic")
+                or not (a := _signature(original)) or a[1] != key
+                or not (b := _signature(replay)) or b[1] != replay_key):
+            raise ValueError("Conflicting source and replay drawings: " + accession)
+        return dict(parent=p, ordinal=i, match=match, chemical_key=key, terms=original,
+                    replay_key=replay_key, replay_terms=replay, substitutions=registration["changes"],
+                    originals=registration["originals"], ledger=proof.get("ledger"), annotation_transfer=False)
+
+    def _direct_source_review(self, source, accession, recovery):
+        """A VMH projection can point to an original, never replace or corroborate one."""
+        if source == "BiGG":
+            row = self.db.execute("""SELECT s.decision,s.detail,x.detail FROM direct_parent_source s
+                JOIN direct_xml x USING(accession) WHERE s.accession=?""", (accession,)).fetchone()
+            if row:
+                state, report, raw = row
+                review = json.loads(report)
+                recovery["direct_review"] = dict(decision=state, detail=review)
+                if state != "verified_drawing":
+                    return None, state
+                entries = list(self.db.execute("""SELECT parent,ordinal,chemical_key,detail FROM direct_parent
+                    WHERE accession=? AND source='BiGG' AND decision='verified_drawing' AND child IS NULL""",
+                                               (accession,)))
+                expected = review["parent"], review["ordinal"], review["chemical_key"]
+                if len(entries) != 1 or entries[0][:3] != expected:
+                    raise ValueError("Conflicting XML registration: " + accession)
+                receipt = self._direct_receipt("direct_parent", source, accession, entries[0])
+                key = receipt["chemical_key"]
+                if review["source_chemical_key"] != key or review["match"] != receipt["match"]:
+                    raise ValueError("Changed XML form: " + accession)
+                recovery["original"] = self._source_column(json.loads(raw), source, accession, key)
+                recovery["recovery"] = receipt
+                return receipt["parent"], "verified_original_drawing"
+
+        rows = list(self.db.execute("""SELECT parent,ordinal,chemical_key,detail,source,accession,child,decision
+            FROM direct_original WHERE (source=? AND accession=?) OR
+            (json_extract(detail,'$.via[0]')=? AND json_extract(detail,'$.via[1]')=?)
+            ORDER BY parent,ordinal""", (source, accession, source, accession)))
+        if not rows:
+            return None, None
+        reviews, primaries, related = [], [], []
+        for p, i, key, raw, src, code, child, state in rows:
+            info = json.loads(raw)
+            via = info.get("via")
+            reviews.append(dict(parent=p, ordinal=i, decision=state, via=via))
+            if state == "registered" and via and via[0] == "VMH":
+                link = self.db.execute("""SELECT a.proof,r.detail FROM direct_added a JOIN direct_receipt r
+                    ON a.child=r.parent JOIN replay_equation e ON e.id=r.parent AND e.strict_structure
+                    WHERE a.parent=? AND a.child=? AND r.chemical_key=? AND e.chemical_key=r.chemical_key
+                    AND a.relation='r20_original'""", (p, child, key)).fetchone()
+                proof, anchor = map(json.loads, link) if link else ({}, {})
+                if (proof.get("ordinal") != i or proof["chemical_key"] != key or proof["terms"] != info["terms"]
+                        or not any(r["source"] == src and r["accession"] == code
+                                   for r in anchor["originals"])):
+                    raise ValueError("Unanchored projection: " + code)
+                related.append(dict(parent=p, child=child, relation="r20_original", via=via,
+                                    independent=False))
+            elif state == "verified_drawing":
+                if child or not via or via[0] != "BiGG":
+                    raise ValueError("Missing BiGG primary: " + code)
+                receipt = self._direct_receipt("direct_original", src, code, (p, i, key, raw))
+                primaries.append((receipt, self._source_column(info, source, accession, key)))
+        recovery["direct_reviews"] = reviews
+        if related:
+            recovery["related_recoveries"] = related
+        if not primaries:
+            return None, "related_projection" if related else reviews[0]["decision"]
+        if len(primaries) != 1 or any(r["child"] != primaries[0][0]["parent"] for r in related):
+            raise ValueError("Ambiguous primary: " + accession)
+        recovery["recovery"], recovery["original"] = primaries[0]
+        return recovery["recovery"]["parent"], "verified_original_drawing"
+
     def find_source_annotations(self, source, accession):
         """Resolve a verified original equation, even when it has no EC.
 
         A historical accession alone is not proof of equation identity.
         Children are structural instances, not asserted source synonyms.
+        R20 keeps publisher sites in original, and original and replayed
+        drawings in recovery. A projected relation does not grant an equation.
         """
         if not self._has_table("expansion_instance"):
             raise ValueError("Expected the AGD R7 evidence release")
         row = self.db.execute("""SELECT equation_id,decision FROM annotation_source
             WHERE source=? AND accession=?""", (source, accession)).fetchone()
-        if row is None:
+        direct = source in ("Human-GEM", "BiGG", "VMH") and self._has_table("direct_receipt")
+        if row is None and not (direct and source == "Human-GEM"):
             raise KeyError((source, accession))
-        target, decision = row
+        target, decision = row if row is not None else (None, None)
         if not target and self._has_table("recovery_registration"):
             recovered = self.db.execute("""SELECT child FROM recovery_registration
                 WHERE source=? AND accession=? AND decision='new_instance'""", (source, accession)).fetchone()
@@ -361,7 +479,8 @@ class AGDReactionDatabase:
                     recovery["prior_decision"] = decision
                     decision = "relative_transport"
         if not target and source == "BiGG" and self._has_table("cross_bigg_source"):
-            result = self.db.execute("""SELECT c.child,c.detail,e.chemical_key FROM cross_source c
+            sources = "direct_source" if direct else "cross_source"
+            result = self.db.execute(f"""SELECT c.child,c.detail,e.chemical_key FROM {sources} c
                 JOIN replay_equation e ON c.child=e.id WHERE c.accession=? AND e.strict_structure""",
                                      (accession,)).fetchone()
             if result:
@@ -373,6 +492,8 @@ class AGDReactionDatabase:
                 recovery["original"] = dict(prior_decision=decision, prior_targets=old,
                                             changed_target=bool(old and target not in old),
                                             chemical_key=key, crossed=info["crossed"])
+                if direct and "previous_missing" in info:
+                    recovery["original"].update(self._source_column(info, source, accession, key))
                 decision = "verified_bigg_column"
             elif self._has_table("cross_drawing"):
                 drawing = self.db.execute("""SELECT chemical_key,decision,detail
@@ -403,6 +524,14 @@ class AGDReactionDatabase:
                     ORDER BY 1,2""", (source, accession))]
                 if related:
                     recovery["related_recoveries"] = related
+        if not target and direct:
+            target, state = self._direct_source_review(source, accession, recovery)
+            if state:
+                if decision is not None:
+                    recovery["prior_decision"] = decision
+                decision = state
+            elif row is None:
+                raise KeyError((source, accession))
         return dict(source=source, accession=accession, decision=decision,
                     equation=self.get_annotation_equation(target) if target else None,
                     instances=self.find_structural_instances(target) if target else [], **recovery)
@@ -501,7 +630,7 @@ class AGDReactionDatabase:
         if not self._has_table("boundary_outcome"):
             raise ValueError("Expected an AGD R14 decision ledger")
         rid = self.get_annotation_equation(equation_id)["equation_id"]
-        snapshots = ("cross_outcome", "finite_outcome", "original_outcome", "domain_outcome",
+        snapshots = ("direct_outcome", "cross_outcome", "finite_outcome", "original_outcome", "domain_outcome",
                      "witness_outcome", "boundary_outcome")
         table = next(t for t in snapshots if self._has_table(t))
         row = self.db.execute(f"SELECT * FROM {table} WHERE id=?", (rid,))
@@ -527,6 +656,14 @@ class AGDReactionDatabase:
             for origin in result["origins"]:
                 origin["assignment_id"] = assignment_id
                 attach(self.db, origin["parent"], origin["ordinal"], origin)
+        if self._has_table("direct_receipt"):
+            from .agd_direct_overlay import attach as direct_attach
+
+            for origin in result["origins"]:
+                direct_attach(self.db, origin["parent"], origin)
+                if "prior_r19" in origin:
+                    result["verified_count"] += 1
+                    result["same_graph"] = origin.get("verified_equation") or origin.get("verified_child")
         return result
 
     def get_structure_address(self, address):

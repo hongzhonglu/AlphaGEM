@@ -171,14 +171,17 @@ def build_sides(db: sqlite3.Connection) -> dict:
 def get_sides(db: sqlite3.Connection, equation_id: str) -> list[dict]:
     """Return the original negative and positive columns, not a direction decision."""
     result = []
-    table = next((t for t in ("finite_active_side", "domain_active_side", "boundary_active_side") if db.execute(
+    tables = ("direct_active_side", "finite_active_side", "domain_active_side", "boundary_active_side")
+    table = next((t for t in tables if db.execute(
         "SELECT 1 FROM sqlite_master WHERE name=?", (t,)).fetchone()), "expansion_side")
-    compounds = "finite_compound" if table == "finite_active_side" else "annotation_compound"
+    compounds = "finite_compound" if table in tables[:2] else "annotation_compound"
+    changes = dict(db.execute("SELECT mid,graph FROM direct_repair WHERE equation_id=?", (equation_id,))
+                   ) if table == "direct_active_side" else {}
     for side, status, raw in db.execute(f"""
         SELECT side,status,detail FROM {table} WHERE equation_id=? ORDER BY side
     """, (equation_id,)):
         detail = json.loads(raw)
-        detail["graphs"] = {mid: db.execute(f"SELECT smiles FROM {compounds} WHERE id=?",
+        detail["graphs"] = {mid: changes.get(mid) or db.execute(f"SELECT smiles FROM {compounds} WHERE id=?",
                                             (mid,)).fetchone()[0] for mid in detail["ligands"]}
         result.append(dict(equation_id=equation_id, side=side, status=status, detail=detail))
     if not result:
