@@ -1,5 +1,53 @@
 # AGD: closed R-derived annotations
 
+## R10: ionic and structural alternatives
+
+Use the complete frozen R9 directory at
+`outputs/agd-source-reconciliation-20261220/AGD-v2.7-R9`, the same v2.7
+normalizer, R5 baseline and original archive/pilot inputs. Use a new output
+directory. The R9 source-routing receipts are reused; no new inference or
+model construction is needed.
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_ionic_resolution \
+    --resource-root . --output /path/to/new/AGD-v2.7-R10
+```
+
+Every R9 parent still lacking a strict child has a decision. An InChI
+connectivity block only locates possible registered equations. Replay the
+signed scale, molecule graph, fixed stereochemistry, individual H/charge
+edits, and local proton count; do not change transport coupling. A compatible
+column in `trial.csv` links to the existing structure in `instances.csv`.
+This relationship does not transfer the parent EC, gene or direction.
+The paired index must reproduce every R9 EC row, term and molecular input.
+The CLI uses the R10 `ec.sqlite` alongside its master and summary.
+
+```python
+from src.agd_reaction_database import AGDReactionDatabase
+
+with AGDReactionDatabase("/path/to/new/AGD-v2.7-R10/alphagem_master.sqlite") as db:
+    audit = db.ionic_reconciliation("AGDr_0018370")
+    existing = db.find_structural_instances(audit["parent"])
+    normalization = db.ionic_reconciliation("AGDr_0038403")["phosphate"]
+    page = db.alternative_assignments("AGDr_0021400", start=0, limit=10)
+    print(page["items"], page["next"], page["additional_origins"])
+```
+
+- `phosphate.csv`: separate reversible terminal oxygen edits. A verified
+  acid column is evidence for the starting state. Its computed ionic form
+  remains a formal representation, not an independent reaction. In
+  particular, inspect the compartment ledger before interpreting transport.
+- `assignment.csv`: one `IA10_` ID per distinct explicit admissible
+  **hypothesis**. `assignment_origin.csv` preserves all sources, signed
+  orientation, relative sites and original scale. No EC, GPR or flux claim.
+  A signature can already exist in the strict catalogue; never add the counts.
+- `alternative_assignments` pages the frozen R8 address space and applies
+  R9 evidence and current structure vetoes. Explicit R9-only origins are
+  outside that range and returned separately. On large products, the count
+  is the number of addresses, not verified assignments. Pages include
+  explicit refusals, so two successive pages need not have the same number
+  of usable rows. A zero-size R8 space can still have later evidence.
+
 ## R9: source reconciliation
 
 Use the frozen R8 database under
