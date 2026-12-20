@@ -102,12 +102,17 @@ def _project(db):
     _refresh(db)
 
 
-def _refresh(db):
+def _refresh(db, *, supplemental=False):
     ready, added = defaultdict(list), defaultdict(dict)
     for rid, ec in db.execute("""SELECT equation_id,ec FROM annotation_lookup WHERE ez_ready
             AND NOT scope_conflict AND NOT unverified_only ORDER BY 1,2"""):
         ready[rid].append(ec)
-    for rid, ec, code, parent, raw in db.execute("SELECT equation_id,ec,accession,parent,detail FROM class_label"):
+    query = "SELECT equation_id,ec,accession,parent,detail FROM class_label"
+    if supplemental:
+        query += " UNION ALL SELECT equation_id,ec,accession,parent,detail FROM supplement_label"
+    for rid, ec, code, parent, raw in db.execute(query):
+        if ec in added[rid]:
+            raise ValueError("Duplicate class: " + rid + " " + ec)
         added[rid][ec] = dict(json.loads(raw), accession=code, parent=parent)
     for rid, labels, valid, active, raw in db.execute("""SELECT i.id,i.lookup_ec,i.verified_scope_ec,
             i.eligible,p.detail FROM annotation_inventory i JOIN class_prior_outcome p USING(id)"""):
