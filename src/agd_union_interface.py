@@ -42,9 +42,10 @@ _SERIES = "AGD v2.7-R27"
 _RELATIVE = "AGD v2.7-R28"
 _PARENT = "AGD v2.7-R29"
 _DISCREPANCY = "AGD v2.7-R30"
+_CLASS_EDGES = "AGD v2.7-R31"
 _RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED,
              _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE, _CROSS, _DIRECT, _BROAD, _ACID, _PRIMARY,
-             _CLAUSES, _PAIRED, _ALTERNATIVE, _SERIES, _RELATIVE, _PARENT, _DISCREPANCY)
+             _CLAUSES, _PAIRED, _ALTERNATIVE, _SERIES, _RELATIVE, _PARENT, _DISCREPANCY, _CLASS_EDGES)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -337,6 +338,32 @@ def _verify(db, digest, release=_RELEASE):
         ):
             if db.execute(query + " LIMIT 1").fetchone():
                 raise ValueError("Inconsistent R29 class evidence: " + query)
+    if release in _RELEASES[25:]:
+        newer += " EXCEPT SELECT equation_id,ec FROM agd.class_label WHERE ready"
+        for query in (
+            """SELECT equation_id,ec,ready FROM agd.class_label EXCEPT SELECT reaction_id,ec,ez_ready
+               FROM annotation_pair WHERE strict_structure AND inherited_only AND NOT scope_conflict
+               AND NOT unverified_only AND basis='r31_verified_subclass'""",
+            """SELECT reaction_id,ec FROM annotation_pair WHERE basis='r31_verified_subclass'
+               EXCEPT SELECT equation_id,ec FROM agd.class_label""",
+            """SELECT equation_id,ec FROM agd.class_label INTERSECT SELECT equation_id,ec
+               FROM agd.class_prior_lookup""",
+            """SELECT l.equation_id FROM agd.class_label l
+               LEFT JOIN agd.class_review r USING(equation_id,accession,parent,ec)
+               LEFT JOIN agd.replay_equation e ON e.id=l.equation_id
+               WHERE r.decision IS NOT 'verified' OR e.partition IS NOT 'metabolic'
+                  OR e.chemical_key IS NOT json_extract(l.detail,'$.chemical_key')
+                  OR e.chemical_key IS NOT json_extract(r.detail,'$.chemical_key')
+                  OR json_array_length(r.detail,'$.direction_links') IS NOT 4
+                  OR json_array_length(r.detail,'$.source_ec') IS NOT 0
+                  OR json_extract(l.detail,'$.scope') IS NOT 'chemical_class_only'
+                  OR json_extract(l.detail,'$.specific_activity_inferred') IS NOT 0
+                  OR json_extract(l.detail,'$.target_protein_assigned') IS NOT 0
+                  OR json_extract(l.detail,'$.flux_transfer') IS NOT 0
+                  OR (l.ready AND json_array_length(l.detail,'$.represented_by')!=0)""",
+        ):
+            if db.execute(query + " LIMIT 1").fetchone():
+                raise ValueError("Inconsistent R31 class registration: " + query)
     if release in _RELEASES[20:]:
         domain_eligible = "(SELECT equation_id,ec FROM agd.domain_eligible UNION SELECT * FROM agd.alternative_ready)"
         for query in (
@@ -408,6 +435,8 @@ def _verify(db, digest, release=_RELEASE):
             added += " EXCEPT SELECT equation_id,ec FROM agd.series_label"
         if release in _RELEASES[23:]:
             added += " EXCEPT SELECT equation_id,ec FROM agd.parent_label"
+        if release in _RELEASES[25:]:
+            added += " EXCEPT SELECT equation_id,ec FROM agd.class_label"
         if db.execute("""SELECT equation_id,ec FROM agd.annotation_lookup
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_ec
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_activity""" + added + " LIMIT 1").fetchone():

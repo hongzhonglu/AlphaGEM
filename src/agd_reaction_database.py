@@ -520,6 +520,14 @@ class AGDReactionDatabase:
                                 WHERE {column}=? ORDER BY accession,equation_id,parent""", (accession,))]
                 if rows:
                     recovery[field] = rows
+        if source == "Rhea" and self._has_table("class_review"):
+            edges = [dict(equation_id=rid, accession=code, parent=parent, ec=ec, decision=state,
+                          proof=json.loads(raw), source_synonym=False)
+                     for rid, code, parent, ec, state, raw in self.db.execute(
+                         """SELECT * FROM class_review WHERE accession=? OR parent=?
+                            ORDER BY accession,parent,equation_id,ec""", (accession, accession))]
+            if edges:
+                recovery["class_reviews"] = edges
         if source == "Rhea" and self._has_table("relative_source"):
             info = self.db.execute("SELECT detail FROM relative_source WHERE accession=?", (accession,)).fetchone()
             if info:
@@ -764,6 +772,13 @@ class AGDReactionDatabase:
         result["detail"] = json.loads(result["detail"])
         if "conditional_observations" in equation:
             result["conditional_observations"] = equation["conditional_observations"]
+        if self._has_table("class_review"):
+            edges = [dict(accession=code, parent=parent, ec=ec, decision=state, proof=json.loads(raw))
+                     for code, parent, ec, state, raw in self.db.execute(
+                         """SELECT accession,parent,ec,decision,detail FROM class_review
+                            WHERE equation_id=? ORDER BY accession,parent,ec""", (rid,))]
+            if edges:
+                result["class_reviews"] = edges
         if self._has_table("discrepancy_review"):
             audits = {ec: dict(decision=reason, action=action, proof=json.loads(raw))
                       for ec, reason, action, raw in self.db.execute(
