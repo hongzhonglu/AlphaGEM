@@ -23,14 +23,14 @@ from .plmsearch_pipeline import file_sha256
 _R10 = "fcb6fb9f3cb5860f822bf8f7abe8ae257eef7f449d4af6c095e6eceb402153d6"
 
 
-def _baseline(base):
-    release = json.loads(_check(base / "summary.json", _R10).read_bytes())
+def _baseline(base, pin=_R10):
+    release = json.loads(_check(base / "summary.json", pin).read_bytes())
     hashes = release["output_sha256"]
     _check(base / "alphagem_master.sqlite", hashes["alphagem_master.sqlite"])
     prior = release["regression"]
     for name, sha in prior["output_sha256"].items():
         if hashes["regression/" + name] != sha:
-            raise ValueError("Conflicting R10 CSV receipt: " + name)
+            raise ValueError("Conflicting baseline CSV receipt: " + name)
         _check(base / "regression" / name, sha)
     return prior, _read(_check(base / "ec.sqlite", hashes["ec.sqlite"]))
 
@@ -45,10 +45,10 @@ def _strict(master):
     return result
 
 
-def _rename(value):
+def _rename(value, version="r11"):
     if not isinstance(value, dict):
         return value
-    return {key.replace("r6", "r11"): _rename(v) for key, v in value.items()}
+    return {key.replace("r6", version): _rename(v, version) for key, v in value.items()}
 
 
 def _changes(path, fields, rows):
@@ -95,14 +95,24 @@ def _compare_pilot(row, mode, old, new):
     return dict(info, **counts, added_ids=";".join(added), lost_ids=";".join(lost)), changes
 
 
-def _check_totals(counts, before, after):
+def _check_totals(counts, before, after, label="strict"):
     if (counts["before"] != before or counts["after"] != after
             or before - counts["lost"] != counts["retained"]
             or after - counts["added"] != counts["retained"]):
-        raise ValueError("Inconsistent R10/R11 strict retrieval totals")
+        raise ValueError(f"Inconsistent {label} retrieval totals")
+
+
+def _expected(report, key):
+    return dict(archives=report["totals"][key + "_gene_equations"],
+                **{mode: report["pilot_totals"][mode][key + "_equations"] for mode in _MODES})
 
 
 def _compare(folder, archives, cases, old, new, prior, current):
+    return _compare_scope(folder, "r10", archives, cases, old, new,
+                          _expected(prior, "r10_ez"), _expected(current, "r11_ez"))
+
+
+def _compare_scope(folder, prefix, archives, cases, old, new, before, after):
     summaries, changes, revised, totals = [], [], [], Counter()
     for row, calls in archives:
         stats, delta, relabelled = _compare_archive(row["archive"], calls, old, new)
@@ -110,11 +120,10 @@ def _compare(folder, archives, cases, old, new, prior, current):
         summaries.append(dict(archive=row["archive"], **stats))
         changes.extend(delta)
         revised.extend(relabelled)
-    _check_totals(totals, prior["totals"]["r10_ez_gene_equations"],
-                  current["totals"]["r11_ez_gene_equations"])
-    _csv(folder / "r10_archives.csv", summaries)
-    _changes(folder / "r10_changes.csv", "archive,gene_id,equation,decision,ec", changes)
-    _changes(folder / "r10_revised_ec.csv", "archive,gene_id,equation,before_ec,after_ec", revised)
+    _check_totals(totals, before["archives"], after["archives"], prefix)
+    _csv(folder / f"{prefix}_archives.csv", summaries)
+    _changes(folder / f"{prefix}_changes.csv", "archive,gene_id,equation,decision,ec", changes)
+    _changes(folder / f"{prefix}_revised_ec.csv", "archive,gene_id,equation,before_ec,after_ec", revised)
 
     pilots, details, by_mode = [], [], {}
     for mode in _MODES:
@@ -125,37 +134,43 @@ def _compare(folder, archives, cases, old, new, prior, current):
             counts.update(changed_cases=bool(delta))
             pilots.append(summary)
             details.extend(delta)
-        _check_totals(counts, prior["pilot_totals"][mode]["r10_ez_equations"],
-                      current["pilot_totals"][mode]["r11_ez_equations"])
+        _check_totals(counts, before[mode], after[mode], prefix + "/" + mode)
         by_mode[mode] = dict(counts)
-    _csv(folder / "r10_pilot.csv", pilots)
-    _changes(folder / "r10_pilot_changes.csv", "case,archive,gene_id,parent,mode,ec,passed,equation,decision",
+    _csv(folder / f"{prefix}_pilot.csv", pilots)
+    _changes(folder / f"{prefix}_pilot_changes.csv", "case,archive,gene_id,parent,mode,ec,passed,equation,decision",
              details)
     return dict(totals, changed_pilot_cases=len({row[0] for row in details}), pilot_totals=by_mode)
 
 
 def regression(root, base, master, folder):
+    return _publish(root, base, master, folder, _R10, "r11")
+
+
+def _publish(root, base, master, folder, pin, version, compare=None):
     """Publish a complete replay atomically after validating all input fingerprints."""
     root, base, master, folder = (Path(p).resolve() for p in (root, base, master, folder))
     if folder.exists():
         raise FileExistsError(folder)
-    prior, old = _baseline(base)
+    prior, old = _baseline(base, pin)
     _, archives, cases, inputs = _archive_inputs(root)
     if inputs != prior["inputs"]:
-        raise ValueError("R10 and R11 must replay the same archive inputs")
+        raise ValueError("Both releases must replay the same archive inputs")
     new = _strict(master)
     folder.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=folder.parent) as tmp:
         stage = Path(tmp) / "regression"
-        report = _rename(_r5_regression(root, root / _R5_DIR, master, stage))
+        report = _rename(_r5_regression(root, root / _R5_DIR, master, stage), version)
         if report["inputs"] != inputs:
-            raise ValueError("Changed inputs during R11 regression")
+            raise ValueError("Changed inputs during regression")
         for name in report["output_sha256"]:
             path = stage / name
             header, body = path.read_bytes().split(b"\n", 1)
-            path.write_bytes(header.replace(b"r6", b"r11") + b"\n" + body)
-        report["delta"] = _compare(stage, archives, cases, old, new, prior, report)
-        report["previous_manifest"] = _R10
+            path.write_bytes(header.replace(b"r6", version.encode()) + b"\n" + body)
+        if compare is None:
+            report["delta"] = _compare(stage, archives, cases, old, new, prior, report)
+        else:
+            report.update(compare(stage, archives, cases, old, new, prior, report))
+        report["previous_manifest"] = pin
         report["previous"] = prior["totals"]
         report["output_sha256"] = {p.name: file_sha256(p) for p in sorted(stage.iterdir())}
         stage.rename(folder)

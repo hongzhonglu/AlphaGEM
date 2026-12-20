@@ -1,5 +1,43 @@
 # AGD: closed R-derived annotations
 
+## R12: positions and transport
+
+Use the frozen R11 release, its R5 evaluation inputs, normalizer and the
+original ENZYME and ChEBI records. The R11 routing receipts are reused.
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_position_resolution \
+    --resource-root . --output /path/to/new/AGD-v2.7-R12
+```
+
+R11 ordinal IDs remain stable. The same assignment readers now report
+position checks. A contradiction returns `position_conflict` with the
+historical signature in `prior_assignment`, not a current assignment.
+Explicit origins are checked during publication, larger spaces per page.
+`active_assignment.csv` holds distinct structural hypotheses. `match.csv`
+records label and full-column checks for existing strict targets. Neither
+result transfers an EC or implies direction. For comparisons, use the R11
+and R12 `weak.csv` files; their EC column is the preceding version's label.
+
+For an EC 7 source with missing site assignments, each candidate must match
+the complete signed column, including local proton accounting. A separate
+publisher must support cargo and ATP on the same relative sides.
+`r12_transport_member` indicates a particular graph under a documented
+parent class; `r12_transport` is direct evidence. Transport remains excluded
+from EZSpecificity. No bounds or gene rules change.
+
+Use `scope_changes.csv` to distinguish new labels from legacy number
+transfers contradicted by the actual cargo. The original evidence remains
+queryable. For effective annotations require both `scope_conflict=0` and
+`unverified_only=0`; `annotation_inventory.verified_scope_ec` already does
+this. The audit retains known broader substrate scopes, such as maltose
+oligosaccharides. Same composition alone cannot prove sugar identity.
+
+The four `regression/r11*_changes.csv` families compare R11 and R12 under
+strict EZ, metabolic, all (including conflicted labels) and effective
+(including transport, excluding conflicts and unverified-only labels)
+retrieval. Pilot results for both exclusion settings are separate.
+
 ## R11: structure and EC replay
 
 Use the unmodified R10 directory under `outputs/agd-ion-stereo-20261220`,
