@@ -1,5 +1,44 @@
 # AGD: closed R-derived annotations
 
+## R20: original structures and ECs
+
+Build against the pinned R19 release, original BiGG XML and TSV, Human-GEM,
+the prior chemical and EC snapshots, and the checked ChEBI repeat records
+in `outputs/agd-direct-scope-20261221/` (receipt.json and four JSON records).
+The builder verifies the source hashes before publishing a new directory.
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_direct_resolution \
+    --resource-root . --output /path/to/new/AGD-v2.7-R20
+```
+
+```python
+from src.agd_reaction_database import AGDReactionDatabase
+
+with AGDReactionDatabase("/path/to/new/AGD-v2.7-R20/alphagem_master.sqlite") as db:
+    source = db.find_source_annotations("BiGG", "PLIPA1E160")
+    recorded = source["recovery"]["terms"]
+    replayed = source["recovery"]["replay_terms"]
+    human = db.find_source_annotations("Human-GEM", "MAR01991")
+    status = db.annotation_decision("AGDr_0028418")
+```
+
+- `outcome.csv` covers 70,333 equations. `xml.csv` rechecks 18,497 BiGG
+  source records. Of these, 197 resolve to 142 existing equations.
+  `recovered_parents.csv` distinguishes eight original structures from
+  two additional mappings to already counted structures. A VMH projection
+  is a related record, not independent evidence.
+- `repair.csv` supplies the drawing **only for the indicated equation**.
+  The published zwitterion and replayed phosphate can have distinct keys
+  and different explicit proton coefficients. A verified ionic correspondence
+  does not verify the replayed drawing as the original.
+- `scope.csv` preserves all 2,804 label decisions. `label.csv` has seven
+  verified pairs. Six have an existing ionic counterpart. One adds a
+  preparation target. A class member does not establish substrate preference.
+  Use the matching master and EC index. No direction, GPR, activity or flux
+  follows from these records. The 18 archives and both 100-case runs use
+  frozen calls; none of the three affected ECs passed in those runs.
+
 ## R19: independent source checks
 
 The builder requires the immutable R18 directory, raw BiGG XML and TSV,

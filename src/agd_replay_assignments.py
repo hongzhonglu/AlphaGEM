@@ -180,9 +180,11 @@ def page(db, parent, start=0, limit=100):
     if desc["size"] != count or bool(size) == bool(desc["blockers"]):
         raise ValueError("Inconsistent R11 address space")
     check_form(desc, specs, drawings)
-    children = {key: child for key, child in db.execute("""
+    direct = db.execute("SELECT 1 FROM sqlite_master WHERE name='direct_receipt'").fetchone()
+    targets = "replay_equation" if direct else "annotation_equation"
+    children = {key: child for key, child in db.execute(f"""
         SELECT e.chemical_key,e.id FROM replay_active_instance x
-        JOIN annotation_equation e ON e.id=x.child WHERE x.parent=?""", (parent,))}
+        JOIN {targets} e ON e.id=x.child WHERE x.parent=?""", (parent,))}
     items = []
     positional = db.execute("SELECT 1 FROM sqlite_master WHERE name='position_origin'").fetchone()
     registry = db.execute("SELECT 1 FROM sqlite_master WHERE name='witness_origin'").fetchone()
@@ -262,9 +264,13 @@ def page(db, parent, start=0, limit=100):
                 from .agd_original_outcomes import attach
 
                 attach(db, parent, i, item)
+            if direct and mode == "explicit":
+                from .agd_direct_overlay import attach as direct_attach
+
+                direct_attach(db, parent, item)
             items.append(item)
     return dict(parent=parent, release="R12" if positional else "R11", mode=mode, assignments=count,
-                **({"review": "R17"} if original else {"review": "R16"} if domain else
+                **({"review": "R20"} if direct else {"review": "R17"} if original else {"review": "R16"} if domain else
                    {"review": "R15"} if registry and mode == "explicit" else {}),
                 blockers=desc["blockers"],
                 edits=desc["edits"], protons=desc["protons"], coupling=desc["coupling"],

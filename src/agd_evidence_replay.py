@@ -75,10 +75,12 @@ def _statistics(db, stage, *, position=False, expected_parents=(16762, 5322)):
         FROM main.annotation_inventory a JOIN replay_ec_gap d ON a.id=d.equation_id
         WHERE a.verified_scope_ec='' ORDER BY a.id""")
     trials = "position_trial" if position else "replay_trial"
+    targets = ("replay_equation" if db.execute("SELECT 1 FROM sqlite_master WHERE name='direct_added'").fetchone()
+               else "annotation_equation")
     _table(db, stage / "weak.csv", f"""
         WITH children AS (
             SELECT DISTINCT x.parent,x.child
-            FROM replay_active_instance x JOIN main.annotation_equation e ON e.id=x.child
+            FROM replay_active_instance x JOIN main.{targets} e ON e.id=x.child
             WHERE e.strict_structure
         ), supported AS (
             SELECT DISTINCT x.parent,x.child FROM children x
