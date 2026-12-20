@@ -92,8 +92,9 @@ def _validate(db, base, *, extend=False, clauses=False):
     return n
 
 
-def _export(db, stage):
-    stats = _statistics(db, stage, position=True, expected_parents=(16708, 5301))
+def _export(db, stage, *, current_scope=False):
+    stats = _statistics(db, stage, position=True, expected_parents=(16708, 5299 if current_scope else 5301),
+                        current_scope=current_scope)
     _table(db, stage / "structure_variants.csv", "SELECT * FROM acid_drawing ORDER BY id")
     _table(db, stage / "structure_addresses.csv", """
         SELECT 'R11:'||o.parent||'@'||o.ordinal AS address,o.*,b.ec AS parent_ec_only

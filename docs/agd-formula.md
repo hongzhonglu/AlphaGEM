@@ -1,5 +1,46 @@
 # AGD: closed R-derived annotations
 
+## R25: source-indexed structural instances and linkage corrections
+
+Use the pinned R24 snapshot and upstream files, and the structural, name
+and activity receipts in `outputs/agd-paired-instances-20261221/`:
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_paired_resolution \
+    --resource-root . --output /path/to/new/AGD-v2.7-R25
+```
+
+The 19 original Rhea equations are identified by paired repeat slots.
+Each chain length needs a fixed structure for both states. Eight matched
+lengths are documented; an elongation from n to n+1 needs both lengths.
+Additional class reactants must match verified ChEBI members on both
+sides. Local graph edits must reproduce the complete partner, including
+stereochemistry outside the edited centre. Name checks compare PubChem
+structures and parsed chemical names. A proton must never bind to a PMF
+placeholder. Verify independent signed balance, then reuse only an exact
+column. Keep distinct ionic drawings separate but retrieve just one
+eligible representative per EC. No new flux or GPR is assigned.
+
+Use `find_source_annotations("Rhea", accession)`. The `paired_review`,
+`paired_instances` and `paired_hypotheses` keys retain the original
+decision, the proven chemical columns (including those without EC), and
+the unconfirmed alternatives, respectively. Instances are not synonyms.
+The 16 stereochemical hypotheses have independent IDs but no EC or model
+registration. A protein class without a defined pair is not a molecule.
+In the 247 verified columns there are 7 exact reuses, 240 new closed
+equations, 224 new member labels and 216 new retrieval pairs. The latter
+indicate input eligibility, not measured activity or substrate direction.
+
+R24 correction: two deposited drawings agreed but contradicted the
+required terminal alpha bond. Trace glutamyl carbonyls, check the
+specified bond against the current EC clause and independently reproduce
+the conflicting structure. Preserve all original EC evidence and
+withdraw only 4 contradicted pairs (1 previously retrieved). Review
+`paired_linkage.csv`, `paired_withheld.csv`, `paired_prior_outcome.csv`
+and `paired_display.csv`. Historical clause and ion tables do not express
+current eligibility: consult `current_ec_pairs.csv`, `annotation_inventory`
+or the paired EC index. Do not infer activity from `lookup_ec`.
+
 ## R24: catalytic clauses
 
 Re-evaluate all 160 R22/R23 ionic children, including those whose parents
