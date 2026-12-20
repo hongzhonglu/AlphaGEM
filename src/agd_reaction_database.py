@@ -346,6 +346,44 @@ class AGDReactionDatabase:
             if original:
                 target, decision = original[0], "verified_original_drawing"
         recovery = {}
+        if source == "Rhea" and self._has_table("cross_transport"):
+            checks = []
+            for rid, ec, state, raw in self.db.execute("""SELECT equation_id,ec,decision,detail
+                    FROM cross_transport WHERE accession=? ORDER BY equation_id,ec""", (accession,)):
+                proof = json.loads(raw)
+                checks.append(dict(equation_id=rid, ec=ec, decision=state, roles=proof["roles"],
+                                   physical_compartments_assigned=False, direction=None))
+            if checks:
+                recovery["relative_transport"] = checks
+                registered = {i["equation_id"] for i in checks if i["decision"] == "registered"}
+                if not target and len(registered) == 1:
+                    target, = registered
+                    recovery["prior_decision"] = decision
+                    decision = "relative_transport"
+        if not target and source == "BiGG" and self._has_table("cross_bigg_source"):
+            result = self.db.execute("""SELECT c.child,c.detail,e.chemical_key FROM cross_source c
+                JOIN replay_equation e ON c.child=e.id WHERE c.accession=? AND e.strict_structure""",
+                                     (accession,)).fetchone()
+            if result:
+                target, raw, key = result
+                info = json.loads(raw)
+                if (info["chemical_key"] != key or info["accession"] != accession or info["source"] != source):
+                    raise ValueError("BiGG signature or source changed: " + accession)
+                old = info["packet"]["prior_targets"]
+                recovery["original"] = dict(prior_decision=decision, prior_targets=old,
+                                            changed_target=bool(old and target not in old),
+                                            chemical_key=key, crossed=info["crossed"])
+                decision = "verified_bigg_column"
+            elif self._has_table("cross_drawing"):
+                drawing = self.db.execute("""SELECT chemical_key,decision,detail
+                    FROM cross_drawing WHERE accession=?""", (accession,)).fetchone()
+                if drawing:
+                    key, state, raw = drawing
+                    data = json.loads(raw)
+                    if (data["registered"] or data["annotation_transfer"] or data["chemical_key"] != key
+                            or data["accession"] != accession or data["source"] != source):
+                        raise ValueError("Conflicting unregistered drawing: " + accession)
+                    recovery["drawing"] = dict(id="BiGG:" + key, decision=state, **data)
         if not target and self._has_table("finite_missing_trial"):
             from .agd_finite_original import source_recovery
 
@@ -359,7 +397,9 @@ class AGDReactionDatabase:
                 # is not a verified synonym of any registered molecule.
                 related = [dict(parent=p, child=c, relation=rel) for p, c, rel in self.db.execute("""
                     SELECT l.parent,l.child,l.relation FROM annotation_origin a
-                    JOIN finite_added l ON l.parent=a.prior_id WHERE a.source=? AND a.accession=?
+                    JOIN replay_active_instance l ON l.parent=a.prior_id WHERE a.source=? AND a.accession=?
+                    AND l.relation IN ('r18_missing_form','r18_finite_family','r18_withdrawn_form',
+                                       'r19_bigg','r19_family')
                     ORDER BY 1,2""", (source, accession))]
                 if related:
                     recovery["related_recoveries"] = related
@@ -461,7 +501,8 @@ class AGDReactionDatabase:
         if not self._has_table("boundary_outcome"):
             raise ValueError("Expected an AGD R14 decision ledger")
         rid = self.get_annotation_equation(equation_id)["equation_id"]
-        snapshots = ("finite_outcome", "original_outcome", "domain_outcome", "witness_outcome", "boundary_outcome")
+        snapshots = ("cross_outcome", "finite_outcome", "original_outcome", "domain_outcome",
+                     "witness_outcome", "boundary_outcome")
         table = next(t for t in snapshots if self._has_table(t))
         row = self.db.execute(f"SELECT * FROM {table} WHERE id=?", (rid,))
         result = dict(zip((v[0] for v in row.description), row.fetchone(), strict=True))

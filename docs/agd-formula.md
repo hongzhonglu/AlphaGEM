@@ -1,5 +1,44 @@
 # AGD: closed R-derived annotations
 
+## R19: independent source checks
+
+The builder requires the immutable R18 directory, raw BiGG XML and TSV,
+the previously pinned source snapshots, and the checked activity files
+`outputs/agd-cross-transport-20261221/swiss.{tsv,json}`. The activity
+file contains reference assertions; it is not a training set.
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_cross_resolution \
+    --resource-root . --output /path/to/new/AGD-v2.7-R19
+```
+
+```python
+from src.agd_reaction_database import AGDReactionDatabase
+
+with AGDReactionDatabase("/path/to/new/AGD-v2.7-R19/alphagem_master.sqlite") as db:
+    exact = db.find_source_annotations("BiGG", "P4508B11r")
+    drawing = db.find_source_annotations("BiGG", "OMMBLHX")["drawing"]
+    review = db.find_source_annotations("Rhea", "35027")["relative_transport"]
+```
+
+- `cross_outcome` and `outcome.csv` cover all equations. `source_recovery.csv`
+  gives 281 newly resolved source identifiers, their previous targets and
+  205 distinct existing strict equations. A resolved identifier cannot
+  convey its historical ECs or model bounds.
+- `source_drawings.csv` keeps 22 unregistered signed equations under 15
+  distinct graph keys. `drawing.id` identifies a source structure, not
+  an AGD reaction; no independent whole-equation support was found.
+- `added.csv` contains 30 verified structural links from nine parents
+  without EC numbers. The whole acyl chain determines length and unsaturation;
+  parts already drawn in a generic head cannot be omitted.
+- `transport.csv` records all 49 relative-role decisions. Only 46 pairs
+  (44 previously unlabelled equations) enter the transport lookup.
+  `In` and `Out` are relative roles, and role 2 means unspecified.
+  A role is never an extra physical compartment. A current, complete EC
+  and the original signed transport must both pass. An explicit conflict
+  in cargo identity or direction blocks registration. The annotation-only
+  transport export changes only EC metadata. EZ preparation is unchanged.
+
 ## R18: original structures and indexed alternatives
 
 Build from the pinned R17 master, original archives, ChEBI, Rhea and the

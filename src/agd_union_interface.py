@@ -30,8 +30,9 @@ _WITNESS = "AGD v2.7-R15"
 _DOMAIN = "AGD v2.7-R16"
 _ORIGINAL = "AGD v2.7-R17"
 _FINITE = "AGD v2.7-R18"
+_CROSS = "AGD v2.7-R19"
 _RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED,
-             _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE)
+             _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE, _CROSS)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -221,6 +222,8 @@ def _verify(db, digest, release=_RELEASE):
             added += " EXCEPT SELECT equation_id,ec FROM agd.witness_ec WHERE decision='r15_member'"
         if release in _RELEASES[10:]:
             added += " EXCEPT SELECT equation_id,ec FROM agd.domain_supplement WHERE decision='current_class_member'"
+        if release in _RELEASES[13:]:
+            added += " EXCEPT SELECT equation_id,ec FROM agd.cross_label"
         if db.execute("""SELECT equation_id,ec FROM agd.annotation_lookup
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_ec
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_activity""" + added + " LIMIT 1").fetchone():
@@ -350,6 +353,30 @@ def _verify(db, digest, release=_RELEASE):
         ):
             if db.execute(query + " LIMIT 1").fetchone():
                 raise ValueError("Inconsistent R18 ledger: " + query)
+    if release in _RELEASES[13:]:
+        for table, n in (("cross_outcome", 70333), ("cross_bigg_source", 28301), ("cross_drawing", 22),
+                         ("cross_unassigned", 162), ("cross_transport", 49), ("cross_parent", 217)):
+            if db.execute(f"SELECT count(*) FROM agd.{table}").fetchone()[0] != n:
+                raise ValueError("Incomplete R19 evidence: " + table)
+        for query in (
+            """SELECT id,handoff,strict_structure FROM agd.finite_outcome
+               EXCEPT SELECT id,handoff,strict_structure FROM agd.cross_outcome""",
+            """SELECT equation_id,ec FROM agd.cross_transport WHERE decision='registered'
+               EXCEPT SELECT equation_id,ec FROM agd.cross_label""",
+            """SELECT equation_id,ec FROM agd.cross_label
+               EXCEPT SELECT equation_id,ec FROM agd.cross_transport WHERE decision='registered'""",
+            """SELECT equation_id,ec FROM agd.cross_label EXCEPT SELECT reaction_id,ec
+               FROM annotation_pair WHERE result='transport' AND NOT ez_ready AND strict_structure""",
+            """SELECT equation_id,ec FROM agd.cross_prior_annotation_lookup WHERE ez_ready
+               EXCEPT SELECT equation_id,ec FROM agd.annotation_lookup WHERE ez_ready""",
+            """SELECT equation_id,ec FROM agd.annotation_lookup WHERE ez_ready
+               EXCEPT SELECT equation_id,ec FROM agd.cross_prior_annotation_lookup WHERE ez_ready""",
+            """SELECT a.parent FROM agd.cross_added a JOIN agd.cross_outcome p ON p.id=a.parent
+               JOIN agd.cross_outcome c ON c.id=a.child
+               WHERE p.partition!=c.partition OR p.strict_structure OR NOT c.strict_structure OR NOT p.children""",
+        ):
+            if db.execute(query + " LIMIT 1").fetchone():
+                raise ValueError("Inconsistent R19 ledger: " + query)
     if content_digest(aliases) != _ALIAS_DIGEST:
         raise ValueError("Different R6 EC normalization")
     _compare(db, "annotation_pair", _PAIR.format(prefix="agd."))
