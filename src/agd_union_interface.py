@@ -36,8 +36,9 @@ _BROAD = "AGD v2.7-R21"
 _ACID = "AGD v2.7-R22"
 _PRIMARY = "AGD v2.7-R23"
 _CLAUSES = "AGD v2.7-R24"
+_PAIRED = "AGD v2.7-R25"
 _RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED,
-             _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE, _CROSS, _DIRECT, _BROAD, _ACID, _PRIMARY, _CLAUSES)
+             _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE, _CROSS, _DIRECT, _BROAD, _ACID, _PRIMARY, _CLAUSES, _PAIRED)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -206,9 +207,41 @@ def _projection(release):
     return _TERMS, _COMPOUNDS
 
 
+def _verify_paired(db):
+    for query in (
+        """SELECT w.equation_id FROM agd.paired_withheld w
+           LEFT JOIN agd.paired_linkage l USING(mid)
+           LEFT JOIN agd.paired_prior_annotation_lookup a USING(equation_id,ec)
+           WHERE l.decision IS NOT 'terminal_bond_conflict' OR w.was_ready IS NOT a.ez_ready
+           OR a.unverified_only OR a.scope_conflict
+           OR json_extract(w.detail,'$.observed') IS NOT json_extract(l.detail,'$.chain')
+           OR NOT EXISTS (SELECT 1 FROM agd.acid_active_term t WHERE t.mid=w.mid AND t.equation_id=w.equation_id)""",
+        """SELECT equation_id,ec FROM agd.paired_withheld
+           EXCEPT SELECT reaction_id,ec FROM annotation_pair WHERE scope_conflict AND NOT ez_ready""",
+        """SELECT equation_id,ec FROM agd.paired_prior_annotation_lookup WHERE ez_ready
+           EXCEPT SELECT equation_id,ec FROM agd.annotation_lookup WHERE ez_ready
+           EXCEPT SELECT equation_id,ec FROM agd.paired_withheld WHERE was_ready""",
+        """SELECT equation_id,ec,ready FROM agd.paired_label EXCEPT SELECT reaction_id,ec,ez_ready
+           FROM annotation_pair WHERE strict_structure AND inherited_only AND NOT scope_conflict""",
+        """SELECT id,chemical_key FROM agd.paired_equation EXCEPT SELECT equation_id,chemical_key
+           FROM agd.paired_trial WHERE decision='new_closed'""",
+        """SELECT id FROM agd.paired_hypothesis INTERSECT SELECT id FROM agd.replay_equation""",
+        """SELECT p.equation_id FROM agd.paired_label p JOIN agd.paired_source s USING(accession)
+           WHERE NOT EXISTS (SELECT 1 FROM json_each(s.detail,'$.source_ec') e WHERE e.value=p.ec)
+              OR json_extract(p.detail,'$.scope.decision') NOT IN ('main_clause','reviewed_clause')
+              OR (p.ready AND json_array_length(p.detail,'$.represented_by')!=0)""",
+    ):
+        if db.execute(query + " LIMIT 1").fetchone():
+            raise ValueError("Inconsistent R25 review: " + query)
+
+
 def _verify(db, digest, release=_RELEASE):
     if dict(db.execute("SELECT key,value FROM meta")) != _metadata(digest, release):
         raise ValueError("AGD EC index metadata mismatch")
+    withdrawals = ""
+    if release in _RELEASES[19:]:
+        _verify_paired(db)
+        withdrawals = " EXCEPT SELECT equation_id,ec FROM agd.paired_withheld WHERE was_ready"
     if release in _RELEASES[1:] and db.execute(
             "SELECT count(*) FROM agd.expansion_decision").fetchone()[0] != 67184:
         raise ValueError("Missing R7 reaction ledger")
@@ -253,6 +286,8 @@ def _verify(db, digest, release=_RELEASE):
             added += " EXCEPT SELECT equation_id,ec FROM agd.broad_label"
         if release in _RELEASES[16:]:
             added += " EXCEPT SELECT equation_id,ec FROM agd.acid_label"
+        if release in _RELEASES[19:]:
+            added += " EXCEPT SELECT equation_id,ec FROM agd.paired_label"
         if db.execute("""SELECT equation_id,ec FROM agd.annotation_lookup
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_ec
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_activity""" + added + " LIMIT 1").fetchone():
@@ -351,7 +386,7 @@ def _verify(db, digest, release=_RELEASE):
                INTERSECT SELECT reaction_id,ec FROM ec_specific""",
             """SELECT equation_id,ec FROM agd.original_prior_annotation_lookup WHERE ez_ready
                EXCEPT SELECT equation_id,ec FROM agd.annotation_lookup WHERE ez_ready
-               EXCEPT SELECT equation_id,ec FROM agd.original_locant WHERE withheld""",
+               EXCEPT SELECT equation_id,ec FROM agd.original_locant WHERE withheld""" + withdrawals,
             """SELECT p.parent FROM agd.original_form p JOIN agd.original_outcome a ON a.id=p.parent
                JOIN agd.original_outcome b ON b.id=p.child WHERE p.decision='registered'
                AND (a.strict_structure OR NOT b.strict_structure OR a.partition!=b.partition OR NOT a.children)"""
@@ -370,7 +405,7 @@ def _verify(db, digest, release=_RELEASE):
             """SELECT parent,chemical_key FROM agd.finite_original
                EXCEPT SELECT id,chemical_key FROM agd.replay_equation WHERE strict_structure AND NOT ez_ready""",
             """SELECT equation_id,ec FROM agd.finite_prior_annotation_lookup WHERE ez_ready
-               EXCEPT SELECT equation_id,ec FROM agd.annotation_lookup WHERE ez_ready""",
+               EXCEPT SELECT equation_id,ec FROM agd.annotation_lookup WHERE ez_ready""" + withdrawals,
             """SELECT parent FROM agd.finite_original INTERSECT SELECT reaction_id FROM ec_specific""",
             """SELECT parent FROM agd.domain_factor EXCEPT SELECT parent FROM agd.finite_domain""",
             """SELECT parent FROM agd.finite_domain EXCEPT SELECT parent FROM agd.finite_inverse""",
@@ -389,6 +424,8 @@ def _verify(db, digest, release=_RELEASE):
             extra += " EXCEPT SELECT equation_id,ec FROM agd.broad_label WHERE ready"
         if release in _RELEASES[16:]:
             extra += " EXCEPT SELECT equation_id,ec FROM agd.acid_label WHERE ready"
+        if release in _RELEASES[19:]:
+            extra += " EXCEPT SELECT equation_id,ec FROM agd.paired_label WHERE ready"
         for table, n in (("cross_outcome", 70333), ("cross_bigg_source", 28301), ("cross_drawing", 22),
                          ("cross_unassigned", 162), ("cross_transport", 49), ("cross_parent", 217)):
             if db.execute(f"SELECT count(*) FROM agd.{table}").fetchone()[0] != n:
@@ -403,7 +440,7 @@ def _verify(db, digest, release=_RELEASE):
             """SELECT equation_id,ec FROM agd.cross_label EXCEPT SELECT reaction_id,ec
                FROM annotation_pair WHERE result='transport' AND NOT ez_ready AND strict_structure""",
             """SELECT equation_id,ec FROM agd.cross_prior_annotation_lookup WHERE ez_ready
-               EXCEPT SELECT equation_id,ec FROM agd.annotation_lookup WHERE ez_ready""",
+               EXCEPT SELECT equation_id,ec FROM agd.annotation_lookup WHERE ez_ready""" + withdrawals,
             """SELECT equation_id,ec FROM agd.annotation_lookup WHERE ez_ready
                EXCEPT SELECT equation_id,ec FROM agd.cross_prior_annotation_lookup WHERE ez_ready""" + extra,
             """SELECT a.parent FROM agd.cross_added a JOIN agd.cross_outcome p ON p.id=a.parent

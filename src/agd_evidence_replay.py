@@ -62,7 +62,7 @@ def _validate(db, base):
     return n
 
 
-def _statistics(db, stage, *, position=False, expected_parents=(16762, 5322)):
+def _statistics(db, stage, *, position=False, expected_parents=(16762, 5322), current_scope=False):
     tables = ("space", "trial", "assignment", "origin", "match", "link_audit", "origin_audit",
               "ec", "ec_source", "ec_gap", "ccd", "ccd_member", "form", "active_instance")
     for name in (("active_instance",) if position else tables):
@@ -77,6 +77,7 @@ def _statistics(db, stage, *, position=False, expected_parents=(16762, 5322)):
     trials = "position_trial" if position else "replay_trial"
     targets = ("replay_equation" if db.execute("SELECT 1 FROM sqlite_master WHERE name='direct_added'").fetchone()
                else "annotation_equation")
+    cohort = "main" if current_scope else "previous"
     _table(db, stage / "weak.csv", f"""
         WITH children AS (
             SELECT DISTINCT x.parent,x.child
@@ -84,7 +85,7 @@ def _statistics(db, stage, *, position=False, expected_parents=(16762, 5322)):
             WHERE e.strict_structure
         ), supported AS (
             SELECT DISTINCT x.parent,x.child FROM children x
-            JOIN previous.annotation_lookup p ON p.equation_id=x.parent
+            JOIN {cohort}.annotation_lookup p ON p.equation_id=x.parent
             JOIN main.annotation_lookup c ON c.equation_id=x.child AND c.ec=p.ec
             WHERE c.ez_ready AND NOT p.scope_conflict AND NOT p.unverified_only
               AND NOT c.scope_conflict AND NOT c.unverified_only
@@ -99,7 +100,7 @@ def _statistics(db, stage, *, position=False, expected_parents=(16762, 5322)):
             coalesce(n,0) AS children,coalesce(same_ec,0) AS same_ec_strict,
             coalesce(v.mode,'prior_instance') AS mode,v.size,coalesce(trials,0) AS tested,
             coalesce(hypotheses,0) AS hypotheses,json_extract(v.detail,'$.blockers') AS blockers
-        FROM previous.annotation_inventory a LEFT JOIN replay_space v ON v.parent=a.id
+        FROM {cohort}.annotation_inventory a LEFT JOIN replay_space v ON v.parent=a.id
         LEFT JOIN summary s ON s.parent=a.id LEFT JOIN counts c ON c.parent=a.id
         WHERE NOT a.strict_structure ORDER BY a.id""")
     stats = {}

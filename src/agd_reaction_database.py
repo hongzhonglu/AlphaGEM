@@ -482,6 +482,27 @@ class AGDReactionDatabase:
                            AND s.decision='registered' ORDER BY 1,2""", (accession,))]
             if members:
                 recovery["related_ionic_members"] = members
+        if self._has_table("paired_source"):
+            for field in ("clause_reviews", "related_ionic_members"):
+                for item in recovery.get(field, ()):
+                    veto = self.db.execute("""SELECT detail FROM paired_withheld
+                        WHERE equation_id=? AND ec=?""", (item["equation_id"], item["ec"])).fetchone()
+                    if veto:
+                        item.update(prior=dict(item), decision="terminal_bond_conflict",
+                                    approved=False, eligible=False, reason=json.loads(veto[0]))
+            if source == "Rhea":
+                info = self.db.execute("SELECT detail FROM paired_source WHERE accession=?", (accession,)).fetchone()
+                if info:
+                    recovery["paired_review"] = json.loads(info[0])
+                    recovery["paired_instances"] = [
+                        dict(equation=self.get_annotation_equation(eid), decision=state,
+                             proof=json.loads(raw), n=n, source_synonym=False)
+                        for n, eid, state, raw in self.db.execute("""SELECT n,equation_id,decision,detail
+                            FROM paired_trial WHERE accession=? ORDER BY n,chemical_key""", (accession,))]
+                    recovery["paired_hypotheses"] = [
+                        dict(id=h, evidence=json.loads(raw), eligible=False, source_synonym=False)
+                        for h, raw in self.db.execute("""SELECT id,detail FROM paired_hypothesis
+                            WHERE accession=? ORDER BY id""", (accession,))]
         if source == "Rhea" and self._has_table("cross_transport"):
             checks = []
             for rid, ec, state, raw in self.db.execute("""SELECT equation_id,ec,decision,detail
@@ -647,6 +668,9 @@ class AGDReactionDatabase:
         if not decision and self._has_table("acid_equation") and self.db.execute(
                 "SELECT 1 FROM acid_equation WHERE id=?", (rid,)).fetchone():
             raise KeyError("Ionic instance is outside the R9 snapshot: " + rid)
+        if not decision and self._has_table("paired_equation") and self.db.execute(
+                "SELECT 1 FROM paired_equation WHERE id=?", (rid,)).fetchone():
+            raise KeyError("Paired instance is outside the R9 snapshot: " + rid)
         trials = [dict(method=method, changes=json.loads(changes), child=child, decision=label,
                        detail=json.loads(raw)) for method, changes, child, label, raw in self.db.execute(
             """SELECT method,changes,child,decision,detail FROM reconcile_trial
