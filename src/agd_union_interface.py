@@ -41,9 +41,10 @@ _ALTERNATIVE = "AGD v2.7-R26"
 _SERIES = "AGD v2.7-R27"
 _RELATIVE = "AGD v2.7-R28"
 _PARENT = "AGD v2.7-R29"
+_DISCREPANCY = "AGD v2.7-R30"
 _RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED,
              _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE, _CROSS, _DIRECT, _BROAD, _ACID, _PRIMARY,
-             _CLAUSES, _PAIRED, _ALTERNATIVE, _SERIES, _RELATIVE, _PARENT)
+             _CLAUSES, _PAIRED, _ALTERNATIVE, _SERIES, _RELATIVE, _PARENT, _DISCREPANCY)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -218,7 +219,7 @@ def _projection(release):
     return _TERMS, _COMPOUNDS
 
 
-def _verify_paired(db):
+def _verify_paired(db, later_withdrawals=""):
     for query in (
         """SELECT w.equation_id FROM agd.paired_withheld w
            LEFT JOIN agd.paired_linkage l USING(mid)
@@ -231,7 +232,7 @@ def _verify_paired(db):
            EXCEPT SELECT reaction_id,ec FROM annotation_pair WHERE scope_conflict AND NOT ez_ready""",
         """SELECT equation_id,ec FROM agd.paired_prior_annotation_lookup WHERE ez_ready
            EXCEPT SELECT equation_id,ec FROM agd.annotation_lookup WHERE ez_ready
-           EXCEPT SELECT equation_id,ec FROM agd.paired_withheld WHERE was_ready""",
+           EXCEPT SELECT equation_id,ec FROM agd.paired_withheld WHERE was_ready""" + later_withdrawals,
         """SELECT equation_id,ec,ready FROM agd.paired_label EXCEPT SELECT reaction_id,ec,ez_ready
            FROM annotation_pair WHERE strict_structure AND inherited_only AND NOT scope_conflict""",
         """SELECT id,chemical_key FROM agd.paired_equation EXCEPT SELECT equation_id,chemical_key
@@ -252,6 +253,26 @@ def _verify(db, digest, release=_RELEASE):
     withdrawals = ""
     domain_eligible = "agd.domain_eligible"
     newer = ""
+    if release in _RELEASES[24:]:
+        withdrawals = " EXCEPT SELECT equation_id,ec FROM agd.discrepancy_withheld WHERE was_ready"
+        for query in (
+            """SELECT equation_id,ec FROM agd.annotation_ec WHERE normalization='transferred'
+               EXCEPT SELECT equation_id,ec FROM agd.discrepancy_review""",
+            """SELECT equation_id,ec,action,decision FROM agd.discrepancy_review
+               WHERE action IN ('conflict','unverified')
+               EXCEPT SELECT equation_id,ec,action,decision FROM agd.discrepancy_withheld""",
+            """SELECT w.equation_id FROM agd.discrepancy_withheld w
+               LEFT JOIN agd.discrepancy_review r USING(equation_id,ec)
+               LEFT JOIN agd.discrepancy_prior_lookup p USING(equation_id,ec)
+               LEFT JOIN annotation_pair a ON a.reaction_id=w.equation_id AND a.ec=w.ec
+               WHERE w.action IS NOT r.action OR w.decision IS NOT r.decision OR w.was_ready IS NOT p.ez_ready
+                  OR a.ez_ready IS NOT 0 OR a.scope_conflict IS NOT (w.action='conflict')
+                  OR a.unverified_only IS NOT (w.action='unverified') OR p.scope_conflict OR p.unverified_only""",
+            """SELECT * FROM agd.discrepancy_prior_lookup WHERE (equation_id,ec) NOT IN
+               (SELECT equation_id,ec FROM agd.discrepancy_withheld) EXCEPT SELECT * FROM agd.annotation_lookup""",
+        ):
+            if db.execute(query + " LIMIT 1").fetchone():
+                raise ValueError("Inconsistent R30 clause evidence: " + query)
     if release in _RELEASES[22:]:
         for query in (
             """SELECT id,chemical_key FROM agd.relative_equation EXCEPT SELECT id,chemical_key
@@ -335,8 +356,8 @@ def _verify(db, digest, release=_RELEASE):
             if db.execute(query + " LIMIT 1").fetchone():
                 raise ValueError("Inconsistent R26 evidence: " + query)
     if release in _RELEASES[19:]:
-        _verify_paired(db)
-        withdrawals = " EXCEPT SELECT equation_id,ec FROM agd.paired_withheld WHERE was_ready"
+        _verify_paired(db, withdrawals)
+        withdrawals += " EXCEPT SELECT equation_id,ec FROM agd.paired_withheld WHERE was_ready"
     if release in _RELEASES[1:] and db.execute(
             "SELECT count(*) FROM agd.expansion_decision").fetchone()[0] != 67184:
         raise ValueError("Missing R7 reaction ledger")

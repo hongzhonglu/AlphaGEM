@@ -764,6 +764,13 @@ class AGDReactionDatabase:
         result["detail"] = json.loads(result["detail"])
         if "conditional_observations" in equation:
             result["conditional_observations"] = equation["conditional_observations"]
+        if self._has_table("discrepancy_review"):
+            audits = {ec: dict(decision=reason, action=action, proof=json.loads(raw))
+                      for ec, reason, action, raw in self.db.execute(
+                          """SELECT ec,decision,action,detail FROM discrepancy_review
+                             WHERE equation_id=? ORDER BY ec""", (rid,))}
+            if audits:
+                result["discrepancy_reviews"] = audits
         if self._has_table("parent_review"):
             parents = [dict(accession=code, parent=parent or None, decision=state, proof=json.loads(raw))
                        for code, parent, state, raw in self.db.execute(
