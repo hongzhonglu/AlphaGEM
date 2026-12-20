@@ -1,5 +1,32 @@
 # AGD: closed R-derived annotations
 
+## R27: paired prenyl and methylene series
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_series_resolution \
+    --resource-root . --output /path/to/new/AGD-v2.7-R27
+```
+
+Start from R26 with the Rhea and ChEBI snapshots, plus the
+`member-check/`, `repeat/` and `clauses/` receipts under
+`outputs/agd-structural-series-20261221/`. Audit the complete Rhea
+polymer inventory in `series_source.csv`. After accounting for R25 and
+the nonstandard source forms, 243 two-slot equations remain. Match
+independent fixed molecules on both sides at the same length; check
+the tail geometry, head group, oxidation-state change where applicable,
+the other reactants, signed stoichiometry and charge. Retain a conflicting
+legacy formula beside the independently checked registry and publication.
+Never use a common ancestor alone to expand the EC scope.
+
+Use `paired_instances` and `paired_review` as in R25. There are 222
+strict structural instances from 43 originals; 170 reuse a column,
+52 are newly closed, including 20 with no source EC. Chemical reuse
+does not confirm a new activity. `series_label.csv` records each of the
+35 newly supported retrieval links with its own proof. Three links
+refer to existing equations, of which two previously lacked an EC.
+The inherited labels do not assert activity for any particular length,
+species or substrate. Transport evidence stays separate.
+
 ## R26: document alternatives on existing EC links
 
 ```sh
