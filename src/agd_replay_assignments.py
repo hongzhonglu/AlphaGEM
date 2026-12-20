@@ -185,6 +185,7 @@ def page(db, parent, start=0, limit=100):
         JOIN annotation_equation e ON e.id=x.child WHERE x.parent=?""", (parent,))}
     items = []
     positional = db.execute("SELECT 1 FROM sqlite_master WHERE name='position_origin'").fetchone()
+    registry = db.execute("SELECT 1 FROM sqlite_master WHERE name='witness_origin'").fetchone()
     with rdBase.BlockLogs():
         for i in range(start, min(size, start + limit)):
             record, trial, origin = _row(desc, specs, drawings, i)
@@ -214,10 +215,35 @@ def page(db, parent, start=0, limit=100):
                     item.update(decision="position_conflict", assignment_id=None, chemical_key=None,
                                 prior_assignment=record[0], issues={m: checks[m][1] for m in flags})
                     key = None
-            if key in children and not desc["coupling"]:
+            if registry and mode == "explicit":
+                state = db.execute("""SELECT o.decision,o.assignment_id,o.child,o.detail,r.decision,
+                        r.terms,r.issues,r.evidence,coalesce(a.chemical_key,x.chemical_key)
+                    FROM witness_origin o LEFT JOIN witness_retry r USING(parent,ordinal)
+                    LEFT JOIN replay_assignment a ON o.assignment_id=a.id
+                    LEFT JOIN witness_extra x ON o.assignment_id=x.id WHERE o.parent=? AND o.ordinal=?""",
+                                   (parent, i)).fetchone()
+                if state is None:
+                    raise ValueError(f"Missing R15 address: {parent}@{i}")
+                status, uid, verified, proof, retry, column, issues, evidence, current_key = state
+                if retry:
+                    if trial[0] != "rejected":
+                        raise ValueError("Unexpected R15 review")
+                    item.update(prior_decision=item["decision"], decision=retry, assignment_id=uid,
+                                terms=json.loads(column), evidence=json.loads(evidence),
+                                issues=json.loads(issues), chemical_key=current_key)
+                    key = current_key
+                if (item["assignment_id"], key) != (uid, current_key):
+                    raise ValueError(f"R15 signature changed: {parent}@{i}")
+                item.update(resolution=status, resolution_detail=json.loads(proof))
+                if verified:
+                    if desc["coupling"] or children.get(key) != verified:
+                        raise ValueError(f"R15 origin mismatch: {parent}@{i}")
+                    item["verified_child"] = verified
+            elif key in children and not desc["coupling"]:
                 item["verified_child"] = children[key]
             items.append(item)
     return dict(parent=parent, release="R12" if positional else "R11", mode=mode, assignments=count,
+                **({"review": "R15"} if registry and mode == "explicit" else {}),
                 blockers=desc["blockers"],
                 edits=desc["edits"], protons=desc["protons"], coupling=desc["coupling"],
                 verified_children=sorted(children.values()), start=start, items=items,

@@ -53,7 +53,9 @@ def _terms(rid, part, raw):
 
 
 def _compound(db, mid):
-    row = db.execute("SELECT name,formula,charge,smiles FROM annotation_compound WHERE id=?",
+    from .agd_union_interface import _compound_table
+
+    row = db.execute(f"SELECT name,formula,charge,smiles FROM {_compound_table(db)} WHERE id=?",
                      (mid,)).fetchone()
     if not row:
         raise ValueError("Missing compound: " + mid)

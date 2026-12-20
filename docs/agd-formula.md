@@ -1,5 +1,55 @@
 # AGD: closed R-derived annotations
 
+## R15: molecular evidence and alternatives
+
+R15 reads the frozen R14 master, registration receipts, original chemistry
+snapshots and previous regression inputs. It does not rebuild species models.
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_witness_resolution \
+    --resource-root . --output /path/to/new/AGD-v2.7-R15
+```
+
+```python
+from src.agd_reaction_database import AGDReactionDatabase
+
+with AGDReactionDatabase("/path/to/new/AGD-v2.7-R15/alphagem_master.sqlite") as db:
+    source = db.find_source_annotations("MetaCyc", "OAHTHAUERA-RXN")
+    current = db.annotation_decision(source["equation"]["id"])
+    page = db.structural_assignments("AGDr_0018354", start=0, limit=2)
+    for item in page["items"]:
+        if item["assignment_id"]:
+            drawing = db.get_structure_assignment(item["assignment_id"])
+            print(drawing["id"], drawing["origins"])
+```
+
+The pinned R11 ordinals are unchanged. The R12 address reader reports
+`review=R15` for explicit spaces. Read `drawing.csv` for one row per
+explicit signed chemical signature (direction and scale normalized).
+`origin.csv` records every explicit address, including rejections.
+`get_structure_assignment` returns both the normalized drawing and the
+original signed terms of each contributing address. A matching graph or
+one verified origin cannot authorize any other parent. Only
+`resolution=registered` links an address to a verified child. The remaining
+large Cartesian products retain indexed, on-demand access.
+
+`name.csv` preserves independently confirmed display corrections. The
+original names and graph keys remain in the R14 tables. `label.csv` and
+`retry.csv` distinguish notation such as a lipid chain length from isotope
+labels; names alone cannot assign anomeric or absolute stereochemistry.
+Equations with only changed proton coupling remain explicitly blocked.
+
+`recovered_parents.csv` contains newly verified parent–child links.
+New structures require complete source columns and independent molecule
+evidence. The `r15_member` label additionally requires a shared current
+EC on the parent and original record, a unique approved reference equation
+matching an ENZYME clause, and a single verified refinement of that class.
+The original member drawing supplies its stereochemistry. Neither a
+partial EC nor another EC on the same parent qualifies automatically.
+Use `witness_outcome` or `annotation_decision` for the latest state;
+`boundary_outcome` remains the R14 snapshot. The paired EC index is for
+preparation, not a specificity measurement.
+
 ## R14: structure and evidence decisions
 
 The builder reads the frozen R13 folder under `outputs/agd-structure-recovery-20261220`,

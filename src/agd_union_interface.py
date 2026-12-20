@@ -26,7 +26,9 @@ _REPLAYED = "AGD v2.7-R11"
 _POSITION = "AGD v2.7-R12"
 _RECOVERED = "AGD v2.7-R13"
 _BOUNDARY = "AGD v2.7-R14"
-_RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED, _BOUNDARY)
+_WITNESS = "AGD v2.7-R15"
+_RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED,
+             _BOUNDARY, _WITNESS)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -97,6 +99,11 @@ def _display_table(db):
         "SELECT 1 FROM sqlite_master WHERE type='view' AND name='replay_equation'").fetchone() else "annotation_equation"
 
 
+def _compound_table(db):
+    return "witness_compound" if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='view' AND name='witness_compound'").fetchone() else "annotation_compound"
+
+
 def _equation(db, rid):
     row = db.execute(f"""
         SELECT id,name,partition,kind,strict_structure,ez_ready,flux_id
@@ -108,9 +115,9 @@ def _equation(db, rid):
     terms = [
         dict(slot=slot, metabolite_id=mid, role=role, coefficient=Fraction(q), name=label,
              formula=formula, charge=charge, smiles=graph)
-        for slot, mid, role, q, label, formula, charge, graph in db.execute("""
+        for slot, mid, role, q, label, formula, charge, graph in db.execute(f"""
             SELECT t.slot,t.mid,t.role,t.q,c.name,c.formula,c.charge,c.smiles
-            FROM annotation_term t JOIN annotation_compound c ON c.id=t.mid
+            FROM annotation_term t JOIN {_compound_table(db)} c ON c.id=t.mid
             WHERE t.equation_id=? ORDER BY t.slot
         """, (rid,))
     ]
@@ -200,6 +207,8 @@ def _verify(db, digest, release=_RELEASE):
                           WHERE decision IN ('r12_transport','r12_transport_member')"""
         if release in _RELEASES[7:]:
             added += " EXCEPT SELECT equation_id,ec FROM agd.recovery_ec WHERE decision='r13_current'"
+        if release == _WITNESS:
+            added += " EXCEPT SELECT equation_id,ec FROM agd.witness_ec WHERE decision='r15_member'"
         if db.execute("""SELECT equation_id,ec FROM agd.annotation_lookup
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_ec
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_activity""" + added + " LIMIT 1").fetchone():
@@ -236,7 +245,7 @@ def _verify(db, digest, release=_RELEASE):
                 EXCEPT SELECT id FROM agd.annotation_equation WHERE strict_structure=1 AND flux_id IS NULL
                 AND kind='derived' LIMIT 1""").fetchone():
             raise ValueError("Incorrect R13 catalogue status")
-    if release == _BOUNDARY:
+    if release in _RELEASES[8:]:
         for table, n in (("boundary_identity", 505), ("boundary_coordination", 435),
                          ("boundary_pmf", 613), ("boundary_outcome", 70329),
                          ("boundary_pair", 16), ("boundary_original", 9)):
@@ -252,6 +261,18 @@ def _verify(db, digest, release=_RELEASE):
                 JOIN agd.boundary_pair p USING(equation_id,ec)
                 WHERE p.ready!=e.ez_ready OR NOT e.strict_structure LIMIT 1""").fetchone():
             raise ValueError("Changed R14 source scope")
+    if release == _WITNESS:
+        for table, n in (("witness_match", 24), ("witness_molecule_trial", 397),
+                         ("witness_origin", 208326), ("witness_label", 107), ("witness_variant", 172723)):
+            if db.execute(f"SELECT count(*) FROM agd.{table}").fetchone()[0] != n:
+                raise ValueError("Incomplete R15 evidence: " + table)
+        if db.execute("""SELECT id FROM agd.annotation_equation
+            EXCEPT SELECT id FROM agd.witness_outcome LIMIT 1""").fetchone():
+            raise ValueError("Missing R15 outcome")
+        if db.execute("""SELECT equation_id,ec FROM agd.witness_ec WHERE decision='r15_member'
+                EXCEPT SELECT equation_id,ec FROM agd.annotation_lookup WHERE inherited_only AND ez_ready
+                AND NOT scope_conflict AND NOT unverified_only LIMIT 1""").fetchone():
+            raise ValueError("Incorrect R15 membership")
     if content_digest(list(db.execute(_ALIASES))) != _ALIAS_DIGEST:
         raise ValueError("Different R6 EC normalization")
     _compare(db, "annotation_pair", _PAIR.format(prefix="agd."))
