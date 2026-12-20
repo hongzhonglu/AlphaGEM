@@ -505,6 +505,38 @@ class AGDReactionDatabase:
                             or data["accession"] != accession or data["source"] != source):
                         raise ValueError("Conflicting unregistered drawing: " + accession)
                     recovery["drawing"] = dict(id="BiGG:" + key, decision=state, **data)
+                    if self._has_table("broad_receipt"):
+                        receipt = self.db.execute("""SELECT r.parent,r.ordinal,r.chemical_key,r.detail,b.detail
+                            FROM broad_match b JOIN broad_receipt r USING(parent,ordinal,chemical_key)
+                            JOIN replay_equation e ON e.id=r.parent AND e.chemical_key=r.chemical_key
+                            WHERE b.source=? AND b.accession=? AND b.decision='verified_drawing'
+                            AND e.strict_structure""", (source, accession)).fetchone()
+                        if receipt:
+                            target, ordinal, known, proof, match = receipt
+                            proof, match = json.loads(proof), json.loads(match)
+                            if (known != key or accession not in proof["originals"]
+                                    or match["source_chemical_key"] != key or match["annotation_transfer"]
+                                    or sorted(match["terms"]) != sorted(proof["terms"])):
+                                raise ValueError("Invalid indexed original: " + accession)
+                            recovery["prior_drawing"] = recovery.pop("drawing")
+                            recovery["original"] = self._source_column(dict(data, originals=[data]),
+                                                                       source, accession, key)
+                            recovery["recovery"] = dict(parent=target, ordinal=int(ordinal),
+                                                        chemical_key=key, terms=proof["terms"], match=match)
+                            decision = "verified_original_drawing"
+        if not target and source == "ModelSEED" and self._has_table("broad_added"):
+            row = self.db.execute("""SELECT b.parent,b.child,b.proof,e.chemical_key FROM broad_added b
+                JOIN replay_equation e ON b.child=e.id JOIN annotation_origin o ON o.prior_id=b.parent
+                WHERE o.source=? AND o.accession=? AND e.strict_structure AND b.relation='r21_projected_origin'
+                AND EXISTS(SELECT 1 FROM json_each(b.proof,'$.originals') j
+                           WHERE json_extract(j.value,'$.accession')=?)""", (source, accession, accession)).fetchone()
+            if row:
+                target, child, raw, key = row
+                proof = json.loads(raw)
+                if proof["chemical_key"] != key:
+                    raise ValueError("Invalid projected origin: " + accession)
+                recovery["recovery"] = dict(parent=target, child=child, prior_decision=decision, **proof)
+                decision = "verified_structural_instance"
         if not target and self._has_table("finite_missing_trial"):
             from .agd_finite_original import source_recovery
 
@@ -630,7 +662,7 @@ class AGDReactionDatabase:
         if not self._has_table("boundary_outcome"):
             raise ValueError("Expected an AGD R14 decision ledger")
         rid = self.get_annotation_equation(equation_id)["equation_id"]
-        snapshots = ("direct_outcome", "cross_outcome", "finite_outcome", "original_outcome", "domain_outcome",
+        snapshots = ("broad_outcome", "direct_outcome", "cross_outcome", "finite_outcome", "original_outcome", "domain_outcome",
                      "witness_outcome", "boundary_outcome")
         table = next(t for t in snapshots if self._has_table(t))
         row = self.db.execute(f"SELECT * FROM {table} WHERE id=?", (rid,))
@@ -649,6 +681,13 @@ class AGDReactionDatabase:
 
             if result := read_record(self.db, assignment_id):
                 return result
+        broad = self._has_table("broad_receipt")
+        if broad:
+            from .agd_broad_overlay import read_broad
+            if not self.db.execute("SELECT 1 FROM witness_variant WHERE id=?", (assignment_id,)).fetchone():
+                if result := read_broad(self.db, assignment_id, None):
+                    return result
+                raise KeyError(assignment_id)
         result = read_assignment(self.db, assignment_id)
         if self._has_table("original_form"):
             from .agd_original_outcomes import attach
@@ -664,6 +703,8 @@ class AGDReactionDatabase:
                 if "prior_r19" in origin:
                     result["verified_count"] += 1
                     result["same_graph"] = origin.get("verified_equation") or origin.get("verified_child")
+        if broad:
+            return read_broad(self.db, assignment_id, result)
         return result
 
     def get_structure_address(self, address):
@@ -702,6 +743,16 @@ class AGDReactionDatabase:
             result["prior_screen"] = dict(decision=status, screening=result["screening"])
             result.update(decision=row[0], screening=json.loads(row[1]),
                           inverse=dict(decision=row[2], detail=json.loads(row[3])))
+        if self._has_table("broad_domain"):
+            row = self.db.execute("""SELECT d.decision,d.detail,i.decision,i.detail
+                FROM broad_domain d JOIN broad_inverse i USING(parent) WHERE d.parent=?""",
+                                  (parent,)).fetchone()
+            if row:
+                result["r18_screen"] = {k: result[k] for k in ("decision", "screening", "inverse")}
+                result.update(decision=row[0], screening=json.loads(row[1]),
+                              inverse=dict(decision=row[2], detail=json.loads(row[3])))
+                result["exact_originals"] = dict(self.db.execute(
+                    "SELECT ordinal,parent FROM broad_receipt WHERE parent=?", (parent,)))
         return result
 
     def screened_addresses(self, parent, *, start=0, limit=100):

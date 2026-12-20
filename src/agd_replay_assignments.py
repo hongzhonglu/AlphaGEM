@@ -181,6 +181,9 @@ def page(db, parent, start=0, limit=100):
         raise ValueError("Inconsistent R11 address space")
     check_form(desc, specs, drawings)
     direct = db.execute("SELECT 1 FROM sqlite_master WHERE name='direct_receipt'").fetchone()
+    broad = db.execute("SELECT 1 FROM sqlite_master WHERE name='broad_outcome'").fetchone()
+    if broad:
+        from .agd_broad_overlay import attach as broad_attach
     targets = "replay_equation" if direct else "annotation_equation"
     children = {key: child for key, child in db.execute(f"""
         SELECT e.chemical_key,e.id FROM replay_active_instance x
@@ -203,6 +206,8 @@ def page(db, parent, start=0, limit=100):
                 item = dict(id=f"R11:{parent}@{i}", ordinal=i)
                 indexed_item(desc, specs, drawings, labels, item)
                 resolve(db, parent, item, children)
+                if broad:
+                    broad_attach(db, parent, item)
                 items.append(item)
                 continue
             record, trial, origin = _row(desc, specs, drawings, i)
@@ -268,9 +273,12 @@ def page(db, parent, start=0, limit=100):
                 from .agd_direct_overlay import attach as direct_attach
 
                 direct_attach(db, parent, item)
+            if broad and mode == "explicit":
+                broad_attach(db, parent, item)
             items.append(item)
     return dict(parent=parent, release="R12" if positional else "R11", mode=mode, assignments=count,
-                **({"review": "R20"} if direct else {"review": "R17"} if original else {"review": "R16"} if domain else
+                **({"review": "R21"} if broad else {"review": "R20"} if direct else
+                   {"review": "R17"} if original else {"review": "R16"} if domain else
                    {"review": "R15"} if registry and mode == "explicit" else {}),
                 blockers=desc["blockers"],
                 edits=desc["edits"], protons=desc["protons"], coupling=desc["coupling"],

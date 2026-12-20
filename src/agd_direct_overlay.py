@@ -38,6 +38,11 @@ def _verify(db, parent, info, currency):
         terms = proof["original_terms"]
         if _signature(terms)[1] != proof["source_chemical_key"]:
             raise ValueError("Inconsistent source charge form: " + parent)
+    return _repair(db, parent, terms, current[3], currency)
+
+
+def _repair(db, parent, terms, partition, currency):
+    """Verify a source drawing against the unmodified signed original."""
     graphs = {}
     for m, role, q, graph in terms:
         if graphs.setdefault(m, graph) != graph:
@@ -58,7 +63,7 @@ def _verify(db, parent, info, currency):
         sides["negative" if Fraction(q) < 0 else "positive"].append([mid, role, q])
     if not changed or sorted(slots) != sorted(terms) or balance(ledger):
         raise ValueError("Repaired drawing changes signed slots: " + parent)
-    return changed, [(side, *_classify(rows, checks, current[3])) for side, rows in sides.items()], slots
+    return changed, [(side, *_classify(rows, checks, partition)) for side, rows in sides.items()], slots
 
 
 def _create(db):
@@ -171,41 +176,46 @@ def _labels(db):
                                                   bases=bases, direct="direct_main_clause" in bases))))
 
 
-def _project(db):
+def _project(db, *, layer="direct"):
+    if layer not in ("direct", "broad"):
+        raise ValueError("Unknown evidence layer")
+    revision = "r20" if layer == "direct" else "r21"
     for view in ("replay_active_instance", "annotation_lookup", "replay_equation"):
         sql, = db.execute("SELECT sql FROM sqlite_master WHERE name=? AND type='view'", (view,)).fetchone()
         prefix = "CREATE VIEW " + view + " AS"
         if not sql.startswith(prefix):
             raise ValueError("Unrecognized R19 view: " + view)
         db.execute("DROP VIEW " + view)
-        db.execute(sql.replace(prefix, "CREATE VIEW direct_prior_" + view + " AS", 1))
-    db.execute("""CREATE VIEW replay_active_instance AS SELECT * FROM direct_prior_replay_active_instance
-                UNION ALL SELECT * FROM direct_added""")
-    db.execute("""CREATE VIEW replay_equation AS
+        db.execute(sql.replace(prefix, f"CREATE VIEW {layer}_prior_" + view + " AS", 1))
+    db.execute(f"""CREATE VIEW replay_active_instance AS SELECT * FROM {layer}_prior_replay_active_instance
+                UNION ALL SELECT * FROM {layer}_added""")
+    db.execute(f"""CREATE VIEW replay_equation AS
         SELECT e.id,e.name,e.partition,e.kind,e.terms,
           (o.parent IS NOT NULL OR e.strict_structure) AS strict_structure,
           CASE WHEN o.parent IS NOT NULL THEN 0
                WHEN l.equation_id IS NOT NULL THEN l.ready ELSE e.ez_ready END AS ez_ready,
           e.flux_id,coalesce(o.chemical_key,e.chemical_key) AS chemical_key
-        FROM direct_prior_replay_equation e LEFT JOIN direct_receipt o ON e.id=o.parent
-        LEFT JOIN (SELECT equation_id,max(ready) ready FROM direct_label GROUP BY equation_id) l
+        FROM {layer}_prior_replay_equation e LEFT JOIN {layer}_receipt o ON e.id=o.parent
+        LEFT JOIN (SELECT equation_id,max(ready) ready FROM {layer}_label GROUP BY equation_id) l
           ON e.id=l.equation_id""")
-    db.execute("""CREATE VIEW annotation_lookup AS
+    db.execute(f"""CREATE VIEW annotation_lookup AS
         SELECT a.ec,a.equation_id,a.name,a.partition,a.kind,
           (o.parent IS NOT NULL OR a.strict_structure) AS strict_structure,
           a.ez_ready,a.flux_id,a.terms,a.evidence,a.inherited_only,a.unverified_only,a.scope_conflict
-        FROM direct_prior_annotation_lookup a LEFT JOIN direct_receipt o ON a.equation_id=o.parent
+        FROM {layer}_prior_annotation_lookup a LEFT JOIN {layer}_receipt o ON a.equation_id=o.parent
         UNION ALL SELECT l.ec,e.id,e.name,e.partition,e.kind,e.strict_structure,l.ready,e.flux_id,
-          e.terms,CASE WHEN json_extract(l.evidence,'$.direct') THEN 'r20_main_clause'
-                       ELSE 'r20_verified_member' END,NOT json_extract(l.evidence,'$.direct'),0,0
-        FROM direct_label l JOIN replay_equation e ON e.id=l.equation_id""")
+          e.terms,CASE WHEN json_extract(l.evidence,'$.direct') THEN '{revision}_main_clause'
+                       ELSE '{revision}_verified_member' END,NOT json_extract(l.evidence,'$.direct'),0,0
+        FROM {layer}_label l JOIN replay_equation e ON e.id=l.equation_id""")
     inventory, = db.execute("SELECT sql FROM sqlite_master WHERE name='annotation_inventory'").fetchone()
     anchor = "UNION SELECT equation_id FROM domain_supplement"
     if inventory.count(anchor) != 1:
         raise ValueError("Unrecognized inventory")
     db.execute("DROP VIEW annotation_inventory")
-    db.execute(inventory.replace(anchor, anchor + " UNION SELECT equation_id FROM direct_label "
+    db.execute(inventory.replace(anchor, anchor + f" UNION SELECT equation_id FROM {layer}_label "
                                               "WHERE json_extract(evidence,'$.direct')"))
+    if layer != "direct":
+        return
     db.execute("""CREATE VIEW direct_source AS SELECT * FROM cross_source
         UNION ALL SELECT b.accession,b.child,b.detail,a.decision AS previous FROM direct_xml b
         JOIN annotation_source a USING(accession) WHERE a.source='BiGG' AND a.equation_id IS NULL
