@@ -43,9 +43,11 @@ _RELATIVE = "AGD v2.7-R28"
 _PARENT = "AGD v2.7-R29"
 _DISCREPANCY = "AGD v2.7-R30"
 _CLASS_EDGES = "AGD v2.7-R31"
+_PRIMARY_CLASSES = "AGD v2.7-R32"
 _RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED,
              _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE, _CROSS, _DIRECT, _BROAD, _ACID, _PRIMARY,
-             _CLAUSES, _PAIRED, _ALTERNATIVE, _SERIES, _RELATIVE, _PARENT, _DISCREPANCY, _CLASS_EDGES)
+             _CLAUSES, _PAIRED, _ALTERNATIVE, _SERIES, _RELATIVE, _PARENT, _DISCREPANCY, _CLASS_EDGES,
+             _PRIMARY_CLASSES)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -343,8 +345,8 @@ def _verify(db, digest, release=_RELEASE):
         for query in (
             """SELECT equation_id,ec,ready FROM agd.class_label EXCEPT SELECT reaction_id,ec,ez_ready
                FROM annotation_pair WHERE strict_structure AND inherited_only AND NOT scope_conflict
-               AND NOT unverified_only AND basis='r31_verified_subclass'""",
-            """SELECT reaction_id,ec FROM annotation_pair WHERE basis='r31_verified_subclass'
+               AND NOT unverified_only AND basis IN ('r31_verified_subclass','r32_verified_subclass')""",
+            """SELECT reaction_id,ec FROM annotation_pair WHERE basis IN ('r31_verified_subclass','r32_verified_subclass')
                EXCEPT SELECT equation_id,ec FROM agd.class_label""",
             """SELECT equation_id,ec FROM agd.class_label INTERSECT SELECT equation_id,ec
                FROM agd.class_prior_lookup""",
@@ -364,6 +366,23 @@ def _verify(db, digest, release=_RELEASE):
         ):
             if db.execute(query + " LIMIT 1").fetchone():
                 raise ValueError("Inconsistent R31 class registration: " + query)
+    if release in _RELEASES[26:]:
+        for query in (
+            """SELECT reaction_id,ec FROM annotation_pair WHERE basis='r32_verified_subclass'
+               EXCEPT SELECT equation_id,ec FROM agd.class_review WHERE decision='verified'
+                 AND json_extract(detail,'$.release')='r32'""",
+            """SELECT equation_id,ec FROM agd.class_review WHERE decision='verified'
+                 AND json_extract(detail,'$.release')='r32'
+               EXCEPT SELECT reaction_id,ec FROM annotation_pair WHERE basis='r32_verified_subclass'""",
+            """SELECT equation_id FROM agd.class_review WHERE decision='verified'
+                 AND json_extract(detail,'$.release')='r32' AND (
+                   json_extract(detail,'$.proof.method') IS NULL
+                   OR json_extract(detail,'$.adverse') IS NOT '{}'
+                   OR json_extract(detail,'$.chemical_check') IS NOT 'verified'
+                   OR json_type(detail,'$.note_review') IS NOT 'array')""",
+        ):
+            if db.execute(query + " LIMIT 1").fetchone():
+                raise ValueError("Invalid R32 evidence: " + query)
     if release in _RELEASES[20:]:
         domain_eligible = "(SELECT equation_id,ec FROM agd.domain_eligible UNION SELECT * FROM agd.alternative_ready)"
         for query in (

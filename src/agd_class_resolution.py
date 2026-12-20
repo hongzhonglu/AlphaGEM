@@ -99,6 +99,10 @@ def _project(db):
         UNION ALL SELECT l.ec,e.id,e.name,e.partition,e.kind,e.strict_structure,l.ready,e.flux_id,
                e.terms,'r31_verified_subclass',1,0,0
         FROM class_label l JOIN class_equation e ON e.id=l.equation_id""")
+    _refresh(db)
+
+
+def _refresh(db):
     ready, added = defaultdict(list), defaultdict(dict)
     for rid, ec in db.execute("""SELECT equation_id,ec FROM annotation_lookup WHERE ez_ready
             AND NOT scope_conflict AND NOT unverified_only ORDER BY 1,2"""):
