@@ -1,5 +1,49 @@
 # AGD: closed R-derived annotations
 
+## R21: structural alternatives
+
+Build from the pinned R20 release and its archived primary sources. The
+builder checks all 28,607 previously unlabelled strict equations and replays
+new source columns against 449 large address spaces. The first build caches
+the additional molecular checks under `outputs/agd-broad-audit-20261221/axis/`.
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_broad_resolution \
+    --resource-root . --output /path/to/new/AGD-v2.7-R21
+```
+
+```python
+from src.agd_reaction_database import AGDReactionDatabase
+
+with AGDReactionDatabase("/path/to/new/AGD-v2.7-R21/alphagem_master.sqlite") as db:
+    exact = db.get_structure_address("R11:AGDr_0021988@16383")
+    other = db.get_structure_address("R11:AGDr_0021988@16382")
+    origins = db.get_structure_assignment(exact["assignment_id"])["origins"]
+    prior = db.find_source_annotations("ModelSEED", "rxn09040")
+    sample = db.screened_addresses("AGDr_0021234", start=0, limit=2)
+```
+
+- `structure_variants.csv` contains one row per stored signed chemical
+  graph (174,098). `structure_addresses.csv` maps 209,678 materialized
+  addresses to those graphs or explicit rejections. Its EC field belongs
+  to the parent only. Registration applies to specific origins. Canonical
+  graph orientation never sets substrate direction. Historical `drawing.csv`
+  and `origin.csv` remain available as baseline ledgers.
+- Preserve ordinal strings at full precision. `broad_domain.csv` and
+  `broad_inverse.csv` describe the updated ranges, known exclusions and
+  independent source checks. Each of the 449 domains has three distinct
+  stored examples. Other addresses can be replayed individually. Of these
+  domains 106 still need per-address screening. There is no exhaustive
+  enumeration claim for the enormous Cartesian products.
+- The 3 restored originals and 6 additional links in `recovered_parents.csv`
+  do not create flux. `broad_form.csv` keeps salt-name conflicts, and
+  `cargo.csv` distinguishes abstract PMF from actual proton transport.
+  Neither relationship equates the two original records.
+- `gap.csv` covers all reviewed strict unlabelled equations. `scope.csv`
+  contains all 963 signed-column comparisons. Four verified EC pairs
+  remain, two already represented by equivalent ions. The two new pairs
+  are distinct anomer members; class membership does not prove specificity.
+
 ## R20: original structures and ECs
 
 Build against the pinned R19 release, original BiGG XML and TSV, Human-GEM,

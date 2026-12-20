@@ -213,7 +213,12 @@ def page(db, parent, start, limit):
 
     if type(start) is not int or type(limit) is not int or start < 0 or limit < 1:
         raise ValueError("Expected zero-based start and positive integer limit")
-    row = db.execute("SELECT decision,detail FROM finite_domain WHERE parent=?", (parent,)).fetchone()
+    row = None
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='broad_domain'").fetchone():
+        row = db.execute("SELECT decision,detail FROM broad_domain WHERE parent=?", (parent,)).fetchone()
+    version = "R21" if row else "R18"
+    if not row:
+        row = db.execute("SELECT decision,detail FROM finite_domain WHERE parent=?", (parent,)).fetchone()
     if not row:
         raise KeyError(parent)
     state, raw = row
@@ -226,5 +231,5 @@ def page(db, parent, start, limit):
         if item["ordinal"] != index or (state == "exact" and not item["assignment_id"]):
             raise ValueError("Replayed address conflicts with the factor ledger")
         items.append(dict(rank=rank, **item))
-    return dict(parent=parent, review="R18", screening=state, retained=str(count),
+    return dict(parent=parent, review=version, screening=state, retained=str(count),
                 start=start, items=items, next=start+limit if start+limit < count else None)

@@ -171,12 +171,14 @@ def build_sides(db: sqlite3.Connection) -> dict:
 def get_sides(db: sqlite3.Connection, equation_id: str) -> list[dict]:
     """Return the original negative and positive columns, not a direction decision."""
     result = []
-    tables = ("direct_active_side", "finite_active_side", "domain_active_side", "boundary_active_side")
+    tables = ("broad_active_side", "direct_active_side", "finite_active_side",
+              "domain_active_side", "boundary_active_side")
     table = next((t for t in tables if db.execute(
         "SELECT 1 FROM sqlite_master WHERE name=?", (t,)).fetchone()), "expansion_side")
-    compounds = "finite_compound" if table in tables[:2] else "annotation_compound"
-    changes = dict(db.execute("SELECT mid,graph FROM direct_repair WHERE equation_id=?", (equation_id,))
-                   ) if table == "direct_active_side" else {}
+    compounds = "finite_compound" if table in tables[:3] else "annotation_compound"
+    repairs = "broad_active_repair" if table == "broad_active_side" else "direct_repair"
+    changes = dict(db.execute(f"SELECT mid,graph FROM {repairs} WHERE equation_id=?", (equation_id,))
+                   ) if table in tables[:2] else {}
     for side, status, raw in db.execute(f"""
         SELECT side,status,detail FROM {table} WHERE equation_id=? ORDER BY side
     """, (equation_id,)):

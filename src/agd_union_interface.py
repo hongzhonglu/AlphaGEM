@@ -32,8 +32,9 @@ _ORIGINAL = "AGD v2.7-R17"
 _FINITE = "AGD v2.7-R18"
 _CROSS = "AGD v2.7-R19"
 _DIRECT = "AGD v2.7-R20"
+_BROAD = "AGD v2.7-R21"
 _RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED,
-             _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE, _CROSS, _DIRECT)
+             _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE, _CROSS, _DIRECT, _BROAD)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -135,7 +136,9 @@ def _equation(db, rid):
     if not terms:
         raise ValueError(f"Missing equation terms: {rid}")
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='direct_repair'").fetchone():
-        changes = dict(db.execute("SELECT mid,graph FROM direct_repair WHERE equation_id=?", (rid,)))
+        repairs = ("broad_active_repair" if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='broad_active_repair'").fetchone() else "direct_repair")
+        changes = dict(db.execute(f"SELECT mid,graph FROM {repairs} WHERE equation_id=?", (rid,)))
         for term in terms:
             if term["metabolite_id"] in changes:
                 term["smiles"] = changes[term["metabolite_id"]]
@@ -232,6 +235,8 @@ def _verify(db, digest, release=_RELEASE):
             added += " EXCEPT SELECT equation_id,ec FROM agd.cross_label"
         if release in _RELEASES[14:]:
             added += " EXCEPT SELECT equation_id,ec FROM agd.direct_label"
+        if release in _RELEASES[15:]:
+            added += " EXCEPT SELECT equation_id,ec FROM agd.broad_label"
         if db.execute("""SELECT equation_id,ec FROM agd.annotation_lookup
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_ec
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_activity""" + added + " LIMIT 1").fetchone():
@@ -364,6 +369,8 @@ def _verify(db, digest, release=_RELEASE):
     if release in _RELEASES[13:]:
         extra = (" EXCEPT SELECT equation_id,ec FROM agd.direct_label WHERE ready"
                  if release in _RELEASES[14:] else "")
+        if release in _RELEASES[15:]:
+            extra += " EXCEPT SELECT equation_id,ec FROM agd.broad_label WHERE ready"
         for table, n in (("cross_outcome", 70333), ("cross_bigg_source", 28301), ("cross_drawing", 22),
                          ("cross_unassigned", 162), ("cross_transport", 49), ("cross_parent", 217)):
             if db.execute(f"SELECT count(*) FROM agd.{table}").fetchone()[0] != n:
@@ -392,8 +399,6 @@ def _verify(db, digest, release=_RELEASE):
             if db.execute(f"SELECT count(*) FROM agd.{table}").fetchone()[0] != n:
                 raise ValueError("Incomplete R20 evidence: " + table)
         for query in (
-            """SELECT id,ec,strict_structure,handoff FROM agd.direct_outcome
-               EXCEPT SELECT id,verified_scope_ec,strict_structure,eligible FROM agd.annotation_inventory""",
             """SELECT parent,chemical_key FROM agd.direct_receipt
                EXCEPT SELECT id,chemical_key FROM agd.replay_equation WHERE strict_structure AND NOT ez_ready""",
             """SELECT equation_id,ec FROM agd.direct_label WHERE ready
@@ -406,6 +411,28 @@ def _verify(db, digest, release=_RELEASE):
         ):
             if db.execute(query + " LIMIT 1").fetchone():
                 raise ValueError("Inconsistent R20 ledger: " + query)
+        table = "broad_outcome" if release in _RELEASES[15:] else "direct_outcome"
+        if db.execute(f"""SELECT id,ec,strict_structure,handoff FROM agd.{table}
+                EXCEPT SELECT id,verified_scope_ec,strict_structure,eligible
+                FROM agd.annotation_inventory LIMIT 1""").fetchone():
+            raise ValueError("Changed inventory: " + table)
+    if release in _RELEASES[15:]:
+        for table, n in (("broad_outcome", 70333), ("broad_gap", 28607), ("broad_inverse", 449)):
+            if db.execute(f"SELECT count(*) FROM agd.{table}").fetchone()[0] != n:
+                raise ValueError("Incomplete R21 evidence: " + table)
+        for query in (
+            """SELECT parent,chemical_key FROM agd.broad_receipt
+               EXCEPT SELECT id,chemical_key FROM agd.replay_equation WHERE strict_structure AND NOT ez_ready""",
+            """SELECT equation_id,ec FROM agd.broad_label WHERE ready
+               EXCEPT SELECT reaction_id,ec FROM ec_specific""",
+            """SELECT equation_id,ec FROM agd.broad_label WHERE NOT ready
+               INTERSECT SELECT reaction_id,ec FROM ec_specific""",
+            """SELECT equation_id FROM agd.broad_repair INTERSECT SELECT reaction_id FROM ec_specific""",
+            """SELECT equation_id,ec,ready FROM agd.broad_label EXCEPT SELECT equation_id,ec,
+               json_extract(detail,'$.ready') FROM agd.broad_scope WHERE decision='registered'""",
+        ):
+            if db.execute(query + " LIMIT 1").fetchone():
+                raise ValueError("Inconsistent R21 ledger: " + query)
     if content_digest(aliases) != _ALIAS_DIGEST:
         raise ValueError("Different R6 EC normalization")
     _compare(db, "annotation_pair", _PAIR.format(prefix="agd."))
