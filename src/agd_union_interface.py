@@ -18,6 +18,7 @@ from .ec_specificity import content_digest, file_digest
 
 _APP_ID = 0x41474436  # AGD6
 _RELEASE = "AGD v2.7-R6"
+_EXPANDED = "AGD v2.7-R7"
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -132,8 +133,10 @@ def _immutable(path):
     return path.as_uri() + "?mode=ro&immutable=1"
 
 
-def _metadata(digest):
-    return dict(schema="agd-ec-r6-v1", release=_RELEASE, agd_sha256=digest,
+def _metadata(digest, release=_RELEASE):
+    if release not in (_RELEASE, _EXPANDED):
+        raise ValueError("Unknown AGD annotation release")
+    return dict(schema="agd-ec-r6-v1", release=release, agd_sha256=digest,
                 ec_normalization=_COVERAGE_RELEASE, rdkit_version=rdBase.rdkitVersion)
 
 
@@ -148,9 +151,12 @@ def _compare(db, name, expected):
             raise ValueError(f"R6 index differs from master: {name}")
 
 
-def _verify(db, digest):
-    if dict(db.execute("SELECT key,value FROM meta")) != _metadata(digest):
-        raise ValueError("R6 EC index metadata mismatch")
+def _verify(db, digest, release=_RELEASE):
+    if dict(db.execute("SELECT key,value FROM meta")) != _metadata(digest, release):
+        raise ValueError("R6/R7 EC index metadata mismatch")
+    if release == _EXPANDED and db.execute(
+            "SELECT count(*) FROM agd.expansion_decision").fetchone()[0] != 67184:
+        raise ValueError("Missing R7 reaction ledger")
     if content_digest(list(db.execute(_ALIASES))) != _ALIAS_DIGEST:
         raise ValueError("Different R6 EC normalization")
     _compare(db, "annotation_pair", _PAIR.format(prefix="agd."))
@@ -163,7 +169,7 @@ def _verify(db, digest):
     return dict(db.execute("SELECT result,count(*) FROM annotation_pair GROUP BY result"))
 
 
-def build_index(master: Path, frozen: Path, target: Path) -> dict:
+def build_index(master: Path, frozen: Path, target: Path, *, release=_RELEASE) -> dict:
     """Derive a standalone EC index while retaining the already verified normalizer."""
     master, frozen = (Path(p).resolve(strict=True) for p in (master, frozen))
     target = Path(target).absolute()
@@ -178,12 +184,12 @@ def build_index(master: Path, frozen: Path, target: Path) -> dict:
             db.execute("ATTACH DATABASE ? AS agd", (_immutable(master),))
             db.executescript(_SCHEMA)
             with db:
-                db.executemany("INSERT INTO meta VALUES (?,?)", _metadata(digest).items())
+                db.executemany("INSERT INTO meta VALUES (?,?)", _metadata(digest, release).items())
                 db.executemany("INSERT INTO ec_alias VALUES (?,?,?,?)", aliases)
                 db.execute("INSERT INTO annotation_pair " + _PAIR.format(prefix="agd."))
                 db.execute("INSERT INTO term " + _TERMS)
                 db.execute("INSERT INTO compound " + _COMPOUNDS)
-            counts = _verify(db, digest)
+            counts = _verify(db, digest, release)
             ec, n, targets = db.execute("""
                 SELECT count(DISTINCT ec),count(*),count(DISTINCT reaction_id) FROM ec_specific
             """).fetchone()
@@ -197,18 +203,18 @@ def build_index(master: Path, frozen: Path, target: Path) -> dict:
 
 @contextmanager
 def open_handoff_index(path):
-    """Only a paired R6 release can bypass dispatch to the frozen v2.7 validator."""
+    """Validate the paired R6/R7 release or dispatch to the original v2.7 validator."""
     path = Path(path).resolve(strict=True)
     uri = _immutable(path)
     with closing(sqlite3.connect(uri, uri=True)) as db:
         if db.execute("PRAGMA application_id").fetchone()[0] == _APP_ID:
             master = path.with_name(_MASTER)
             summary = json.loads(path.with_name("summary.json").read_bytes())
-            if (path.name != _INDEX or summary.get("release") != _RELEASE or
+            if (path.name != _INDEX or summary.get("release") not in (_RELEASE, _EXPANDED) or
                     any(summary["output_sha256"].get(p.name) != file_digest(p) for p in (path, master))):
                 raise ValueError("R6 EC index or master disagrees with published release")
             db.execute("ATTACH DATABASE ? AS agd", (_immutable(master),))
-            _verify(db, summary["output_sha256"][_MASTER])
+            _verify(db, summary["output_sha256"][_MASTER], summary["release"])
             db.execute("PRAGMA query_only=ON")
             yield db
             return

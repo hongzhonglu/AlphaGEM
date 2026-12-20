@@ -32,6 +32,14 @@ explain a missing strict structure, a scope conflict, an unverified EC or a
 transport equation. An inherited match remains a hypothesis about specificity.
 The original v2.7 index retains its own validator and semantics.
 
+The [R7 catalogue](agd-formula.md#r7-structural-instances-and-missing-ec)
+uses the same command with its own paired master, manifest and EC index.
+`r7_structure` and `r7_family` are **inherited retrieval evidence**. They
+do not count as a separate predictor. The side ledger records the signed
+ligand materials even for incomplete equations, without silently assigning
+a substrate direction. No call is created for a protein solely because its
+EC-free equation is present in that ledger.
+
 - `function_scores.xlsx` and its TSV copy contain accepted and rejected scores.
   `protein_ec_evidence.tsv` records the origin of each vote. PLMSearch hit and
   aggregate tables and their manifest are retained alongside the scores.

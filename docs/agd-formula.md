@@ -1,5 +1,53 @@
 # AGD: closed R-derived annotations
 
+## R7: structural instances and missing EC
+
+R7 builds from the frozen R6 database. It keeps the original equations and
+does not alter the solver pool or the gene–EC threshold. To rebuild with
+the archived local sources, the R3/R4/R5/R6 releases, the local model, and
+the Swiss-Prot 2026_04 catalytic activity batches and receipts under
+`outputs/agd-evidence-expansion-20261220/swiss-cc-2026_04/`:
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_evidence_expansion \
+    --resource-root . --work outputs/agd-evidence-expansion-20261220 \
+    --output /path/to/new/AGD-v2.7-R7
+```
+
+1. Read each R6 parent and record a local Qwen routing receipt for its
+   evidence profile. The prediction orders checks; it cannot supply SMILES,
+   assign an EC or waive a gate. For missing structures, require the
+   representative compound accession or an explicitly documented child.
+   A common skeleton may locate an isomer, but cannot authorize one.
+   Preserve formula, charge and all previously specified stereochemistry.
+2. Reuse a verified full column (including validated proton changes) or write
+   a distinct `V7r_` structural instance with zero flux and no GPR. Transport
+   of a shared solute preserves the same identity on each side. Multiple
+   independently ambiguous slots require a previously supported joint
+   equation. Inspect `structures.csv`, `instances.csv` and `decisions.csv`.
+3. Check missing ECs against complete source equations, official Rhea
+   relationships, Swiss-Prot catalytic activity blocks, model records and
+   current ENZYME definitions. `ec_gaps.csv` separates the first decision
+   from the final lookup after instance linkage. `inheritance.csv` preserves
+   blocked transfers. `without_ec.csv` retains every final unlabelled equation,
+   including new instances. A verified source ID is a separate lookup path.
+4. `sides.csv` reports materials on both signed sides independently. Neither
+   a sign nor a structure specifies which substrate a protein acts on.
+   `previously_blocked.csv` rechecks the 5,322 R6 metabolic parents with
+   usable ECs but incomplete structures. The strict projection remains
+   separate from these per-side results and from actual model inference.
+
+```python
+from src.agd_reaction_database import AGDReactionDatabase
+
+with AGDReactionDatabase("/path/to/new/AGD-v2.7-R7/alphagem_master.sqlite") as db:
+    record = db.find_source_annotations("Rhea", "11572")  # no EC required
+    if record["equation"]:
+        rid = record["equation"]["id"]
+        children = db.find_structural_instances(rid)
+        sides = db.annotation_sides(rid)
+```
+
 ## R6: annotation catalogue
 
 R6 adds a searchable evidence layer without changing any R5 reaction,
