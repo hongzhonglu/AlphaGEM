@@ -1,5 +1,66 @@
 # AGD: closed R-derived annotations
 
+## R9: source reconciliation
+
+Use the frozen R8 database under
+`outputs/agd-variant-resolution-20261220/AGD-v2.7-R8`, its original archives,
+the R5 release, local Qwen weights, and the source snapshots pinned in
+`agd_reconcile_aliases`, `agd_reconcile_registry` and `agd_reconcile_stereo`.
+The BioCyc compound export must be at
+`outputs/agd-source-reconciliation-20261220/registry/metacyc.sdf` under the
+resource root. No third-party archives or trained weights are distributed here.
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_source_reconciliation \
+    --resource-root . --work outputs/agd-source-reconciliation-20261220 \
+    --output /path/to/new/AGD-v2.7-R9
+```
+
+The destination must be absent. Keep `summary.json`, `alphagem_master.sqlite`
+and `ec.sqlite` together. Use the paired index with the same CLI preparation
+flags as R8. Check `coverage` in the summary for equation counts, not numbers
+of rows in the evidence tables. No model rebuild or specificity inference is
+part of this command.
+
+```python
+from src.agd_reaction_database import AGDReactionDatabase
+
+with AGDReactionDatabase("/path/to/new/AGD-v2.7-R9/alphagem_master.sqlite") as db:
+    record = db.source_reconciliation("AGDr_0021959")
+    for trial in record["trials"]:
+        print(trial["decision"], trial["changes"], trial["child"])
+    print(db.source_reconciliation("AGDr_0066180")["split_checks"])
+```
+
+- `decision.csv` covers every input. The model chooses check order only.
+  `origin.csv` compares registered source equations. A PMF symbol cannot
+  stand for a proton without independent explicit proton transport in the
+  corresponding compartments. `alias.csv`, `stereo.csv`, `registry.csv` and
+  `member.csv` record identity and class membership separately.
+- `trial.csv` keeps each tested substitution, including failed combinations.
+  For structural projections the detail has an assignment ID and signed
+  graph slots. R8 random-access enumeration remains available. Inverse
+  lookup also intersects large stereochemical spaces with registered R8
+  equations without sampling. A matching child is a possible instance, not
+  an identification of the whole parent. Multiple choices require independent
+  whole-equation evidence. Only new unique columns get a `V9r_` ID. They
+  remain closed and carry no inferred gene association.
+- `inorganic.csv` and `inorganic_equation.csv` separate confirmed ion or
+  radical chemistry from strict molecular input eligibility. Unsupported
+  coordination, electron states and source conflicts remain explicit.
+- `ec.csv` preserves original EC evidence. A different principal catalytic
+  equation alone never suppresses a label. An explicit negative statement
+  matched to the exact molecule, without competing primary evidence, affects
+  that EC pair only. `split.csv` records each successor check. A class link
+  requires complete fixed participants, signed stoichiometry, accepted
+  functional groups and one common anchored isomeric fragment on both sides.
+  Such links remain `inherited_only`; `activity.csv` distinguishes them from
+  exact catalytic equations. `without_ec.csv` includes new unlabelled rows.
+- `regression/r8_archives.csv`, `r8_changes.csv` and `r8_pilot.csv` compare
+  strict retrieval with R8. Count archive, gene and equation once even when
+  multiple ECs reach the same equation. The historical broad replay includes
+  all metabolic labels for audit. Use `ec_specific` for strict handoff.
+
 ## R8: structural alternatives
 
 Use the R7 release and its frozen dependencies, the R3 molecule ledger, the

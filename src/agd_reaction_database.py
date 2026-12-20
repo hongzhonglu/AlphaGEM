@@ -352,6 +352,35 @@ class AGDReactionDatabase:
             raise ValueError("Expected the AGD R7 evidence release")
         return get_sides(self.db, self.get_annotation_equation(equation_id)["equation_id"])
 
+    def source_reconciliation(self, equation_id):
+        """Inspect R9 decisions, including rejected assignments and source-only alternatives."""
+        if not self._has_table("reconcile_decision"):
+            raise ValueError("Expected the AGD R9 source reconciliation")
+        rid = self.get_annotation_equation(equation_id)["equation_id"]
+        decision = self.db.execute("SELECT decision,detail FROM reconcile_decision WHERE equation_id=?",
+                                   (rid,)).fetchone()
+        trials = [dict(method=method, changes=json.loads(changes), child=child, decision=label,
+                       detail=json.loads(raw)) for method, changes, child, label, raw in self.db.execute(
+            """SELECT method,changes,child,decision,detail FROM reconcile_trial
+               WHERE parent=? ORDER BY method,changes""", (rid,))]
+        reviews = [dict(ec=ec, decision=label, detail=json.loads(raw))
+                   for ec, label, raw in self.db.execute(
+                       "SELECT ec,decision,detail FROM reconcile_ec WHERE equation_id=? ORDER BY ec", (rid,))]
+        activities = [dict(ec=ec, source=source, proof=json.loads(raw))
+                      for ec, source, raw in self.db.execute(
+                          "SELECT ec,source_id,detail FROM reconcile_activity WHERE equation_id=? ORDER BY ec,source_id",
+                          (rid,))]
+        split = [dict(previous=previous, successor=ec, decision=label, checks=json.loads(raw))
+                 for previous, ec, label, raw in self.db.execute(
+                     """SELECT previous_ec,successor,decision,detail FROM reconcile_split
+                         WHERE equation_id=? ORDER BY previous_ec,successor""", (rid,))]
+        chemical = self.db.execute("SELECT decision,detail FROM reconcile_inorganic_equation WHERE parent=?",
+                                   (rid,)).fetchone()
+        return dict(equation_id=rid, decision=decision[0] if decision else "r9_new_instance",
+                    detail=json.loads(decision[1]) if decision else {}, trials=trials,
+                    ec_reviews=reviews, verified_activities=activities, split_checks=split,
+                    inorganic=dict(decision=chemical[0], detail=json.loads(chemical[1])) if chemical else None)
+
     def find_generic_instances(self, *, parent_id=None, ec=None):
         """List inherited annotations, including links to reused native equations.
 

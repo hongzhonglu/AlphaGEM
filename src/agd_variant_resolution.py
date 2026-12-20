@@ -29,25 +29,30 @@ from .agd_variant_wildcards import audit as audit_wildcards
 from .plmsearch_pipeline import file_sha256
 
 
-def _validate(db, r7):
+def check_previous_tables(db, baseline):
     if (list(db.execute("PRAGMA integrity_check")) != [("ok",)]
             or db.execute("PRAGMA foreign_key_check").fetchone()):
-        raise ValueError("Failed R8 integrity checks")
-    db.execute("ATTACH DATABASE ? AS previous", ((r7 / _MASTER).as_uri() + "?mode=ro",))
+        raise ValueError("Failed database integrity checks")
+    db.execute("ATTACH DATABASE ? AS previous", ((baseline / _MASTER).as_uri() + "?mode=ro",))
     tables = list(db.execute("SELECT name,sql FROM previous.sqlite_master WHERE type='table'"))
     extend = {"annotation_equation", "annotation_compound", "annotation_term", "annotation_ec",
               "expansion_side", "expansion_instance"}
     for table, sql in tables:
         if db.execute("SELECT sql FROM main.sqlite_master WHERE name=?", (table,)).fetchone()[0] != sql:
-            raise ValueError("R7 schema changed: " + table)
+            raise ValueError("Prior schema changed: " + table)
         if table in extend:
             if db.execute(f'SELECT * FROM previous."{table}" EXCEPT SELECT * FROM main."{table}" LIMIT 1').fetchone():
-                raise ValueError("Missing or modified R7 rows: " + table)
+                raise ValueError("Missing or modified prior rows: " + table)
         else:
             query = 'SELECT * FROM {}."' + table + '" NOT INDEXED'
             if any(a != b for a, b in zip_longest(db.execute(query.format("previous")),
                                                   db.execute(query.format("main")))):
-                raise ValueError("Changed R7 evidence: " + table)
+                raise ValueError("Changed prior evidence: " + table)
+    return len(tables)
+
+
+def _validate(db, r7):
+    count = check_previous_tables(db, r7)
     for test in [
         """SELECT ec,equation_id,ez_ready FROM previous.annotation_lookup
             WHERE NOT scope_conflict AND NOT unverified_only
@@ -79,7 +84,7 @@ def _validate(db, r7):
         bad = db.execute(test + " LIMIT 1").fetchone()
         if bad:
             raise ValueError("Incomplete audit: " + str(bad))
-    return len(tables)
+    return count
 
 def _stats(db, stage):
     queries = {
