@@ -187,6 +187,7 @@ def page(db, parent, start=0, limit=100):
     positional = db.execute("SELECT 1 FROM sqlite_master WHERE name='position_origin'").fetchone()
     registry = db.execute("SELECT 1 FROM sqlite_master WHERE name='witness_origin'").fetchone()
     domain = db.execute("SELECT 1 FROM sqlite_master WHERE name='domain_space'").fetchone()
+    original = db.execute("SELECT 1 FROM sqlite_master WHERE name='original_form'").fetchone()
     if domain:
         from .agd_domain_indexed import indexed_item, relabel, resolve
         if mode == "indexed":
@@ -257,9 +258,14 @@ def page(db, parent, start=0, limit=100):
                 item["verified_child"] = children[key]
             if domain:
                 resolve(db, parent, item, children)
+            if original and mode == "explicit":
+                from .agd_original_outcomes import attach
+
+                attach(db, parent, i, item)
             items.append(item)
     return dict(parent=parent, release="R12" if positional else "R11", mode=mode, assignments=count,
-                **({"review": "R16"} if domain else {"review": "R15"} if registry and mode == "explicit" else {}),
+                **({"review": "R17"} if original else {"review": "R16"} if domain else
+                   {"review": "R15"} if registry and mode == "explicit" else {}),
                 blockers=desc["blockers"],
                 edits=desc["edits"], protons=desc["protons"], coupling=desc["coupling"],
                 verified_children=sorted(children.values()), start=start, items=items,

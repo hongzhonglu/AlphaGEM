@@ -443,7 +443,8 @@ class AGDReactionDatabase:
         if not self._has_table("boundary_outcome"):
             raise ValueError("Expected an AGD R14 decision ledger")
         rid = self.get_annotation_equation(equation_id)["equation_id"]
-        table = next(t for t in ("domain_outcome", "witness_outcome", "boundary_outcome") if self._has_table(t))
+        snapshots = ("original_outcome", "domain_outcome", "witness_outcome", "boundary_outcome")
+        table = next(t for t in snapshots if self._has_table(t))
         row = self.db.execute(f"SELECT * FROM {table} WHERE id=?", (rid,))
         result = dict(zip((v[0] for v in row.description), row.fetchone(), strict=True))
         result["detail"] = json.loads(result["detail"])
@@ -460,7 +461,14 @@ class AGDReactionDatabase:
 
             if result := read_record(self.db, assignment_id):
                 return result
-        return read_assignment(self.db, assignment_id)
+        result = read_assignment(self.db, assignment_id)
+        if self._has_table("original_form"):
+            from .agd_original_outcomes import attach
+
+            for origin in result["origins"]:
+                origin["assignment_id"] = assignment_id
+                attach(self.db, origin["parent"], origin["ordinal"], origin)
+        return result
 
     def get_structure_address(self, address):
         """Reproduce any one R11 address, including a rejection or a very large ordinal."""

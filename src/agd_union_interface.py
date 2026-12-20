@@ -28,8 +28,9 @@ _RECOVERED = "AGD v2.7-R13"
 _BOUNDARY = "AGD v2.7-R14"
 _WITNESS = "AGD v2.7-R15"
 _DOMAIN = "AGD v2.7-R16"
+_ORIGINAL = "AGD v2.7-R17"
 _RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED,
-             _BOUNDARY, _WITNESS, _DOMAIN)
+             _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -162,7 +163,7 @@ def _immutable(path):
 def _metadata(digest, release=_RELEASE):
     if release not in _RELEASES:
         raise ValueError("Unknown AGD annotation release")
-    normalization = _COVERAGE_RELEASE + (" + IUBMB R16 supplement" if release == _DOMAIN else "")
+    normalization = _COVERAGE_RELEASE + (" + IUBMB R16 supplement" if release in _RELEASES[10:] else "")
     return dict(schema="agd-ec-r6-v1", release=release, agd_sha256=digest,
                 ec_normalization=normalization, rdkit_version=rdBase.rdkitVersion)
 
@@ -215,7 +216,7 @@ def _verify(db, digest, release=_RELEASE):
             added += " EXCEPT SELECT equation_id,ec FROM agd.recovery_ec WHERE decision='r13_current'"
         if release in _RELEASES[9:]:
             added += " EXCEPT SELECT equation_id,ec FROM agd.witness_ec WHERE decision='r15_member'"
-        if release == _DOMAIN:
+        if release in _RELEASES[10:]:
             added += " EXCEPT SELECT equation_id,ec FROM agd.domain_supplement WHERE decision='current_class_member'"
         if db.execute("""SELECT equation_id,ec FROM agd.annotation_lookup
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_ec
@@ -282,7 +283,7 @@ def _verify(db, digest, release=_RELEASE):
                 AND NOT scope_conflict AND NOT unverified_only LIMIT 1""").fetchone():
             raise ValueError("Incorrect R15 membership")
     aliases = list(db.execute(_ALIASES))
-    if release == _DOMAIN:
+    if release in _RELEASES[10:]:
         for table, n in (("domain_outcome", 70333), ("domain_terminal", 1132), ("domain_reference", 3525),
                          ("domain_position", 137), ("domain_fragment", 314), ("domain_space", 498),
                          ("domain_factor", 498), ("domain_pair", 12), ("domain_side", 66)):
@@ -305,6 +306,23 @@ def _verify(db, digest, release=_RELEASE):
         if not updated or not updated.issubset(aliases):
             raise ValueError("Missing current IUBMB label")
         aliases = [row for row in aliases if row not in updated]
+    if release == _ORIGINAL:
+        for query in (
+            """SELECT parent,child FROM agd.original_form WHERE decision='registered'
+               EXCEPT SELECT parent,child FROM agd.replay_active_instance WHERE relation='r17_source_form'""",
+            """SELECT id,ec,strict_structure FROM agd.domain_outcome
+               EXCEPT SELECT id,ec,strict_structure FROM agd.original_outcome""",
+            """SELECT equation_id,ec FROM agd.original_locant WHERE withheld
+               INTERSECT SELECT reaction_id,ec FROM ec_specific""",
+            """SELECT equation_id,ec FROM agd.original_prior_annotation_lookup WHERE ez_ready
+               EXCEPT SELECT equation_id,ec FROM agd.annotation_lookup WHERE ez_ready
+               EXCEPT SELECT equation_id,ec FROM agd.original_locant WHERE withheld""",
+            """SELECT p.parent FROM agd.original_form p JOIN agd.original_outcome a ON a.id=p.parent
+               JOIN agd.original_outcome b ON b.id=p.child WHERE p.decision='registered'
+               AND (a.strict_structure OR NOT b.strict_structure OR a.partition!=b.partition OR NOT a.children)"""
+        ):
+            if db.execute(query + " LIMIT 1").fetchone():
+                raise ValueError("Invalid R17 source form")
     if content_digest(aliases) != _ALIAS_DIGEST:
         raise ValueError("Different R6 EC normalization")
     _compare(db, "annotation_pair", _PAIR.format(prefix="agd."))
@@ -334,7 +352,7 @@ def build_index(master: Path, frozen: Path, target: Path, *, release=_RELEASE) -
             with db:
                 db.executemany("INSERT INTO meta VALUES (?,?)", _metadata(digest, release).items())
                 db.executemany("INSERT INTO ec_alias VALUES (?,?,?,?)", aliases)
-                if release == _DOMAIN:
+                if release in _RELEASES[10:]:
                     db.execute("INSERT INTO ec_alias " + _SUPPLEMENT)
                 db.execute("INSERT INTO annotation_pair " + _PAIR.format(prefix="agd."))
                 db.execute("INSERT INTO term " + _TERMS)

@@ -1,5 +1,43 @@
 # AGD: closed R-derived annotations
 
+## R17: original forms and product positions
+
+Run against the pinned R16 database, ENZYME and original benchmark inputs.
+This does not run model reconstruction or specificity inference.
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_original_resolution \
+    --resource-root . --output /path/to/new/AGD-v2.7-R17
+```
+
+```python
+from src.agd_reaction_database import AGDReactionDatabase
+
+with AGDReactionDatabase("/path/to/new/AGD-v2.7-R17/alphagem_master.sqlite") as db:
+    record = db.get_structure_address("R11:AGDr_0048430@1")
+    registered = db.get_annotation_equation(record["registered_form_child"])
+    checked_ec = db.annotation_decision(registered["id"])["detail"]["handoff_ec"]
+```
+
+The original drawing can be represented at a different charge from its
+already registered counterpart. A match needs the original signed column,
+the explicit publisher refinement, a second complete equation and a
+reversible atom mapping with a separate local proton balance. The stored
+assignment ID and historical source pointers do not change. For the 23
+addresses reviewed, `form.csv` contains the accepted and rejected comparisons.
+`registered_form_child` indicates the accepted alternative form; it differs
+from `verified_child` (exact drawing). See `form_review` on the address or
+its materialized origin for the atom mapping and source evidence.
+
+`original_outcome` and `outcome.csv` give current decisions. `locant.csv`
+checks the explicitly numbered myo-inositol glycosides in ENZYME and
+named fucopyranoside stereochemistry. `withheld.csv` lists eight previously
+eligible pairs where the specified position or product identity conflicts
+with the stored graph. These labels are still searchable for audit.
+Use `detail.handoff_ec` or `ec_specific` for preparation. A conflict with
+one numbered activity does not disqualify an unrelated EC. No gene, EC,
+flux or reaction direction is transferred from a parent to a child.
+
 ## R16: structural domains and source coverage
 
 Use the unmodified R15 catalogue and the original snapshot tree. Besides R15
