@@ -464,6 +464,14 @@ class AGDReactionDatabase:
             if original:
                 target, decision = original[0], "verified_original_drawing"
         recovery = {}
+        if source == "SABIO-RK" and self._has_table("alternative_review"):
+            trials = [dict(equation_id=rid, ec=ec, decision=state, eligible=bool(ready),
+                           source_synonym=False, detail=json.loads(raw))
+                      for rid, ec, state, ready, raw in self.db.execute("""
+                          SELECT equation_id,ec,decision,ready,detail FROM alternative_review
+                          WHERE sabio=? ORDER BY 1,2""", (accession,))]
+            if trials:
+                recovery["alternative_reviews"] = trials
         if source == "KEGG" and self._has_table("clause_kegg"):
             linked = [dict(parent=p, equation_id=rid, ec=ec, decision=state,
                            approved=bool(approved), eligible=bool(ready), source_synonym=False)
@@ -732,6 +740,12 @@ class AGDReactionDatabase:
         row = self.db.execute(f"SELECT * FROM {table} WHERE id=?", (rid,))
         result = dict(zip((v[0] for v in row.description), row.fetchone(), strict=True))
         result["detail"] = json.loads(result["detail"])
+        if self._has_table("alternative_review"):
+            reviews = {ec: dict(decision=state, eligible=bool(ready), detail=json.loads(raw))
+                       for ec, state, ready, raw in self.db.execute("""SELECT ec,decision,ready,detail
+                           FROM alternative_review WHERE equation_id=? ORDER BY ec""", (rid,))}
+            if reviews:
+                result["alternative_reviews"] = reviews
         if self._has_table("primary_review"):
             review = self.db.execute("SELECT decision,detail FROM primary_review WHERE parent=?", (rid,)).fetchone()
             if review:

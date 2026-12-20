@@ -90,21 +90,29 @@ def _artifacts(db, stage, base, hashes):
     return _export(db, stage, current_scope=True)
 
 
-def build(root, output):
-    root, output = Path(root).resolve(), Path(output).resolve()
-    base = root / _BASE
-    if output.exists():
-        raise FileExistsError(output)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    prior = json.loads(_check(base / "summary.json", _PIN).read_bytes())
-    hashes = prior["output_sha256"]
-    src = _check(base / _MASTER, hashes[_MASTER])
-    _check(base / "ec.sqlite", hashes["ec.sqlite"])
-    report = dict(release=_PAIRED, previous_master=hashes[_MASTER], previous_manifest=_PIN,
-                  previous_coverage=prior["coverage"], routing=prior["routing"], catalogue=prior["catalogue"])
+def _review(root, db, report):
     ctx = scope.context(root)
     report["authority"] = authority.audit(root)
     report["activity_records"] = ctx["activities"]
+    data = family.review(root, db)
+    report["family"] = data["stats"]
+    report["linkage"] = linkage.audit(db, ctx["clauses"], report["authority"]["alpha_conflict"])
+    report["delta"] = register(db, data, ctx)
+    overlay(db)
+
+
+def publish(root, output, *, base_dir, pin, release, previous, version, review, verify, artifacts):
+    root, output = Path(root).resolve(), Path(output).resolve()
+    base = root / base_dir
+    if output.exists():
+        raise FileExistsError(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    prior = json.loads(_check(base / "summary.json", pin).read_bytes())
+    hashes = prior["output_sha256"]
+    src = _check(base / _MASTER, hashes[_MASTER])
+    _check(base / "ec.sqlite", hashes["ec.sqlite"])
+    report = dict(release=release, previous_master=hashes[_MASTER], previous_manifest=pin,
+                  previous_coverage=prior["coverage"], routing=prior["routing"], catalogue=prior["catalogue"])
     with TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp) / "release"
         stage.mkdir()
@@ -114,29 +122,30 @@ def build(root, output):
         with closing(sqlite3.connect(master.as_uri(), uri=True)) as db, db:
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("BEGIN")
-            data = family.review(root, db)
-            report["family"] = data["stats"]
-            report["linkage"] = linkage.audit(db, ctx["clauses"], report["authority"]["alpha_conflict"])
-            report["delta"] = register(db, data, ctx)
-            overlay(db)
+            review(root, db, report)
             db.commit()
             print("Decisions", report["delta"], flush=True)
-            report["verified_tables"] = validate(db, base)
-            report["coverage"] = _artifacts(db, stage, base, hashes)
+            report["verified_tables"] = verify(db, base)
+            report["coverage"] = artifacts(db, stage, base, hashes)
             print("Coverage", report["coverage"], flush=True)
         copy_archives(base, stage, hashes)
         report["closed_exports"] = export(master, stage / "annotation_pool")
         frozen = _check(root / "outputs/ec-v2-20261216/coverage/ec.sqlite",
                         prior["regression"]["inputs"]["coverage/ec.sqlite"])
-        report["index"] = build_index(master, frozen, stage / "ec.sqlite", release=_PAIRED)
+        report["index"] = build_index(master, frozen, stage / "ec.sqlite", release=release)
         report["regression"] = regression(root, base, master, stage / "regression",
-                                          pin=_PIN, previous="r24", version="r25")
+                                          pin=pin, previous=previous, version=version)
         _check(src, hashes[_MASTER])
         report["output_sha256"] = {str(p.relative_to(stage)): file_sha256(p)
                                    for p in sorted(stage.rglob("*")) if p.is_file()}
         (stage / "summary.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
         stage.rename(output)
     return report
+
+
+def build(root, output):
+    return publish(root, output, base_dir=_BASE, pin=_PIN, release=_PAIRED, previous="r24", version="r25",
+                   review=_review, verify=validate, artifacts=_artifacts)
 
 
 if __name__ == "__main__":
