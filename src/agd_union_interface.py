@@ -39,9 +39,10 @@ _CLAUSES = "AGD v2.7-R24"
 _PAIRED = "AGD v2.7-R25"
 _ALTERNATIVE = "AGD v2.7-R26"
 _SERIES = "AGD v2.7-R27"
+_RELATIVE = "AGD v2.7-R28"
 _RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED,
              _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE, _CROSS, _DIRECT, _BROAD, _ACID, _PRIMARY,
-             _CLAUSES, _PAIRED, _ALTERNATIVE, _SERIES)
+             _CLAUSES, _PAIRED, _ALTERNATIVE, _SERIES, _RELATIVE)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -153,8 +154,14 @@ def _equation(db, rid):
         for term in terms:
             if term["metabolite_id"] in changes:
                 term["smiles"] = changes[term["metabolite_id"]]
-    return dict(id=rid, equation_id=rid, name=name, partition=part, kind=kind, terms=terms,
-                strict_structure=bool(strict), ez_ready=bool(ready), flux_id=flux)
+    result = dict(id=rid, equation_id=rid, name=name, partition=part, kind=kind, terms=terms,
+                  strict_structure=bool(strict), ez_ready=bool(ready), flux_id=flux)
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='relative_observation'").fetchone():
+        observations = {ec: json.loads(raw) for ec, raw in db.execute(
+            "SELECT ec,detail FROM relative_observation WHERE equation_id=? ORDER BY ec", (rid,))}
+        if observations:
+            result["conditional_observations"] = observations
+    return result
 
 
 def find_annotation_equations(db, ec, *, partition=None, ez_only=False):
@@ -244,6 +251,25 @@ def _verify(db, digest, release=_RELEASE):
     withdrawals = ""
     domain_eligible = "agd.domain_eligible"
     newer = ""
+    if release in _RELEASES[22:]:
+        for query in (
+            """SELECT id,chemical_key FROM agd.relative_equation EXCEPT SELECT id,chemical_key
+               FROM agd.replay_equation WHERE strict_structure AND NOT ez_ready AND flux_id IS NULL
+               AND partition='transport'""",
+            """SELECT id FROM agd.relative_equation INTERSECT SELECT reaction_id FROM annotation_pair""",
+            """SELECT id FROM agd.relative_equation EXCEPT SELECT equation_id FROM agd.relative_term
+               GROUP BY equation_id HAVING count(DISTINCT role)=2""",
+            """SELECT id,chemical_key FROM agd.relative_equation EXCEPT SELECT equation_id,chemical_key
+               FROM agd.relative_trial WHERE decision='new_closed'""",
+            """SELECT equation_id,chemical_key FROM agd.relative_trial EXCEPT SELECT id,chemical_key
+               FROM agd.replay_equation WHERE strict_structure""",
+            """SELECT equation_id FROM agd.relative_observation WHERE
+               json_extract(detail,'$.policy.assay_level_only') IS NOT 1 OR
+               json_extract(detail,'$.policy.propagate_to_ec') IS NOT 0 OR
+               json_extract(detail,'$.policy.change_historical_label') IS NOT 0""",
+        ):
+            if db.execute(query + " LIMIT 1").fetchone():
+                raise ValueError("Inconsistent R28 relative evidence: " + query)
     if release in _RELEASES[21:]:
         newer = " EXCEPT SELECT equation_id,ec FROM agd.series_label WHERE ready"
         for query in (

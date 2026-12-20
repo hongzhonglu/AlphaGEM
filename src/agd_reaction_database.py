@@ -511,6 +511,15 @@ class AGDReactionDatabase:
                         dict(id=h, evidence=json.loads(raw), eligible=False, source_synonym=False)
                         for h, raw in self.db.execute("""SELECT id,detail FROM paired_hypothesis
                             WHERE accession=? ORDER BY id""", (accession,))]
+        if source == "Rhea" and self._has_table("relative_source"):
+            info = self.db.execute("SELECT detail FROM relative_source WHERE accession=?", (accession,)).fetchone()
+            if info:
+                recovery["relative_review"] = json.loads(info[0])
+                recovery["relative_instances"] = [
+                    dict(equation=self.get_annotation_equation(eid), decision=state,
+                         proof=json.loads(raw), n=n, source_synonym=False, physical_compartments_assigned=False)
+                    for n, eid, state, raw in self.db.execute("""SELECT n,equation_id,decision,detail
+                        FROM relative_trial WHERE accession=? ORDER BY n,chemical_key""", (accession,))]
         if source == "Rhea" and self._has_table("cross_transport"):
             checks = []
             for rid, ec, state, raw in self.db.execute("""SELECT equation_id,ec,decision,detail
@@ -679,6 +688,9 @@ class AGDReactionDatabase:
         if not decision and self._has_table("paired_equation") and self.db.execute(
                 "SELECT 1 FROM paired_equation WHERE id=?", (rid,)).fetchone():
             raise KeyError("Paired instance is outside the R9 snapshot: " + rid)
+        if not decision and self._has_table("relative_equation") and self.db.execute(
+                "SELECT 1 FROM relative_equation WHERE id=?", (rid,)).fetchone():
+            raise KeyError("Relative instance is outside the R9 snapshot: " + rid)
         trials = [dict(method=method, changes=json.loads(changes), child=child, decision=label,
                        detail=json.loads(raw)) for method, changes, child, label, raw in self.db.execute(
             """SELECT method,changes,child,decision,detail FROM reconcile_trial
@@ -732,7 +744,8 @@ class AGDReactionDatabase:
         """Return the current resolution, EC scope and exact blocker from R14 onwards."""
         if not self._has_table("boundary_outcome"):
             raise ValueError("Expected an AGD R14 decision ledger")
-        rid = self.get_annotation_equation(equation_id)["equation_id"]
+        equation = self.get_annotation_equation(equation_id)
+        rid = equation["equation_id"]
         snapshots = ("acid_outcome", "broad_outcome", "direct_outcome", "cross_outcome", "finite_outcome",
                      "original_outcome", "domain_outcome",
                      "witness_outcome", "boundary_outcome")
@@ -740,6 +753,8 @@ class AGDReactionDatabase:
         row = self.db.execute(f"SELECT * FROM {table} WHERE id=?", (rid,))
         result = dict(zip((v[0] for v in row.description), row.fetchone(), strict=True))
         result["detail"] = json.loads(result["detail"])
+        if "conditional_observations" in equation:
+            result["conditional_observations"] = equation["conditional_observations"]
         if self._has_table("alternative_review"):
             reviews = {ec: dict(decision=state, eligible=bool(ready), detail=json.loads(raw))
                        for ec, state, ready, raw in self.db.execute("""SELECT ec,decision,ready,detail
