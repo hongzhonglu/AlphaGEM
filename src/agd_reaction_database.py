@@ -345,9 +345,27 @@ class AGDReactionDatabase:
                 WHERE source=? AND accession=?""", (source, accession)).fetchone()
             if original:
                 target, decision = original[0], "verified_original_drawing"
+        recovery = {}
+        if not target and self._has_table("finite_missing_trial"):
+            from .agd_finite_original import source_recovery
+
+            match = source_recovery(self.db, source, accession)
+            if match:
+                recovery["recovery"] = dict(match, prior_decision=decision)
+                target = match["parent"]
+                decision = "verified_original_drawing" if match["child"] is None else "verified_structural_instance"
+            else:
+                # Locate supporting families even if this particular accession
+                # is not a verified synonym of any registered molecule.
+                related = [dict(parent=p, child=c, relation=rel) for p, c, rel in self.db.execute("""
+                    SELECT l.parent,l.child,l.relation FROM annotation_origin a
+                    JOIN finite_added l ON l.parent=a.prior_id WHERE a.source=? AND a.accession=?
+                    ORDER BY 1,2""", (source, accession))]
+                if related:
+                    recovery["related_recoveries"] = related
         return dict(source=source, accession=accession, decision=decision,
                     equation=self.get_annotation_equation(target) if target else None,
-                    instances=self.find_structural_instances(target) if target else [])
+                    instances=self.find_structural_instances(target) if target else [], **recovery)
 
     def find_structural_instances(self, equation_id):
         """Return R7 concrete children with their substitution evidence."""
@@ -443,7 +461,7 @@ class AGDReactionDatabase:
         if not self._has_table("boundary_outcome"):
             raise ValueError("Expected an AGD R14 decision ledger")
         rid = self.get_annotation_equation(equation_id)["equation_id"]
-        snapshots = ("original_outcome", "domain_outcome", "witness_outcome", "boundary_outcome")
+        snapshots = ("finite_outcome", "original_outcome", "domain_outcome", "witness_outcome", "boundary_outcome")
         table = next(t for t in snapshots if self._has_table(t))
         row = self.db.execute(f"SELECT * FROM {table} WHERE id=?", (rid,))
         result = dict(zip((v[0] for v in row.description), row.fetchone(), strict=True))
@@ -495,8 +513,26 @@ class AGDReactionDatabase:
         status, screen, sources = row
         addresses = {i: child for i, child in self.db.execute(
             "SELECT ordinal,child FROM domain_address WHERE parent=? AND decision='exact'", (parent,))}
-        return dict(parent=parent, decision=status, screening=json.loads(screen),
-                    source_scope=json.loads(sources), exact_children=addresses)
+        result = dict(parent=parent, decision=status, screening=json.loads(screen),
+                      source_scope=json.loads(sources), exact_children=addresses)
+        if self._has_table("finite_domain"):
+            row = self.db.execute("""SELECT d.decision,d.detail,i.decision,i.detail
+                FROM finite_domain d JOIN finite_inverse i USING(parent) WHERE d.parent=?""",
+                                  (parent,)).fetchone()
+            if row is None:
+                raise ValueError("Incomplete R18 structural domain: " + parent)
+            result["prior_screen"] = dict(decision=status, screening=result["screening"])
+            result.update(decision=row[0], screening=json.loads(row[1]),
+                          inverse=dict(decision=row[2], detail=json.loads(row[3])))
+        return result
+
+    def screened_addresses(self, parent, *, start=0, limit=100):
+        """Page by rank after known exclusions. Original R11 ordinals stay unchanged."""
+        from .agd_finite_domains import page
+
+        if not self._has_table("finite_domain"):
+            raise ValueError("Expected the AGD R18 digit ledger")
+        return page(self.db, parent, start, limit)
 
     def find_generic_instances(self, *, parent_id=None, ec=None):
         """List inherited annotations, including links to reused native equations.

@@ -29,8 +29,9 @@ _BOUNDARY = "AGD v2.7-R14"
 _WITNESS = "AGD v2.7-R15"
 _DOMAIN = "AGD v2.7-R16"
 _ORIGINAL = "AGD v2.7-R17"
+_FINITE = "AGD v2.7-R18"
 _RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED,
-             _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL)
+             _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -106,6 +107,8 @@ def _display_table(db):
 
 
 def _compound_table(db):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='finite_compound'").fetchone():
+        return "finite_compound"
     return "witness_compound" if db.execute(
         "SELECT 1 FROM sqlite_master WHERE type='view' AND name='witness_compound'").fetchone() else "annotation_compound"
 
@@ -306,7 +309,7 @@ def _verify(db, digest, release=_RELEASE):
         if not updated or not updated.issubset(aliases):
             raise ValueError("Missing current IUBMB label")
         aliases = [row for row in aliases if row not in updated]
-    if release == _ORIGINAL:
+    if release in _RELEASES[11:]:
         for query in (
             """SELECT parent,child FROM agd.original_form WHERE decision='registered'
                EXCEPT SELECT parent,child FROM agd.replay_active_instance WHERE relation='r17_source_form'""",
@@ -323,6 +326,30 @@ def _verify(db, digest, release=_RELEASE):
         ):
             if db.execute(query + " LIMIT 1").fetchone():
                 raise ValueError("Invalid R17 source form")
+    if release in _RELEASES[12:]:
+        for table, n in (("finite_outcome", 70333), ("finite_domain", 498), ("finite_inverse", 498),
+                         ("finite_missing", 610), ("finite_wildcard", 309), ("finite_legacy", 3292)):
+            if db.execute(f"SELECT count(*) FROM agd.{table}").fetchone()[0] != n:
+                raise ValueError("Incomplete R18 evidence: " + table)
+        for query in (
+            """SELECT id,ec,handoff,(strict_structure OR parent IS NOT NULL) FROM agd.original_outcome
+               LEFT JOIN agd.finite_original ON id=parent
+               EXCEPT SELECT id,ec,handoff,strict_structure FROM agd.finite_outcome""",
+            """SELECT parent,chemical_key FROM agd.finite_original
+               EXCEPT SELECT id,chemical_key FROM agd.replay_equation WHERE strict_structure AND NOT ez_ready""",
+            """SELECT equation_id,ec FROM agd.finite_prior_annotation_lookup WHERE ez_ready
+               EXCEPT SELECT equation_id,ec FROM agd.annotation_lookup WHERE ez_ready""",
+            """SELECT parent FROM agd.finite_original INTERSECT SELECT reaction_id FROM ec_specific""",
+            """SELECT parent FROM agd.domain_factor EXCEPT SELECT parent FROM agd.finite_domain""",
+            """SELECT parent FROM agd.finite_domain EXCEPT SELECT parent FROM agd.finite_inverse""",
+            """SELECT a.parent FROM agd.finite_added a JOIN agd.finite_outcome p ON p.id=a.parent
+               JOIN agd.finite_outcome c ON c.id=a.child
+               WHERE p.partition!=c.partition OR p.strict_structure OR NOT c.strict_structure OR NOT p.children""",
+            """SELECT parent,child FROM agd.finite_added
+               EXCEPT SELECT parent,child FROM agd.replay_active_instance"""
+        ):
+            if db.execute(query + " LIMIT 1").fetchone():
+                raise ValueError("Inconsistent R18 ledger: " + query)
     if content_digest(aliases) != _ALIAS_DIGEST:
         raise ValueError("Different R6 EC normalization")
     _compare(db, "annotation_pair", _PAIR.format(prefix="agd."))
