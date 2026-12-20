@@ -29,18 +29,23 @@ from .agd_variant_wildcards import audit as audit_wildcards
 from .plmsearch_pipeline import file_sha256
 
 
-def check_previous_tables(db, baseline):
+def check_previous_tables(db, baseline, *, append=(), archives=None):
     if (list(db.execute("PRAGMA integrity_check")) != [("ok",)]
             or db.execute("PRAGMA foreign_key_check").fetchone()):
         raise ValueError("Failed database integrity checks")
     db.execute("ATTACH DATABASE ? AS previous", ((baseline / _MASTER).as_uri() + "?mode=ro",))
     tables = list(db.execute("SELECT name,sql FROM previous.sqlite_master WHERE type='table'"))
     extend = {"annotation_equation", "annotation_compound", "annotation_term", "annotation_ec",
-              "expansion_side", "expansion_instance"}
+              "expansion_side", "expansion_instance", *append}
     for table, sql in tables:
         if db.execute("SELECT sql FROM main.sqlite_master WHERE name=?", (table,)).fetchone()[0] != sql:
             raise ValueError("Prior schema changed: " + table)
-        if table in extend:
+        if archives and table in archives:
+            archive = archives[table]
+            if db.execute(f'SELECT * FROM previous."{table}" EXCEPT SELECT * FROM main."{table}" '
+                          f'EXCEPT SELECT * FROM main."{archive}" LIMIT 1').fetchone():
+                raise ValueError("Missing archived evidence: " + table)
+        elif table in extend:
             if db.execute(f'SELECT * FROM previous."{table}" EXCEPT SELECT * FROM main."{table}" LIMIT 1').fetchone():
                 raise ValueError("Missing or modified prior rows: " + table)
         else:

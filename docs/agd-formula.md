@@ -1,5 +1,43 @@
 # AGD: closed R-derived annotations
 
+## R23: primary molecule evidence
+
+Recheck the 128 R22 equations whose only remaining barrier was the original
+phosphate drawing. Use the unchanged R22 release, the existing ChEBI,
+ModelSEED/MetaCyc and MNX snapshots, and the pinned raw directories
+`outputs/agd-primary-{kegg,sabio,vmh}-20261221/` (including SABIO's
+PubChem supplement). Use a fresh destination:
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_primary_resolution \
+    --resource-root . --output /path/to/new/AGD-v2.7-R23
+```
+
+```python
+from src.agd_reaction_database import AGDReactionDatabase
+
+with AGDReactionDatabase("/path/to/new/AGD-v2.7-R23/alphagem_master.sqlite") as db:
+    confirmed = db.annotation_decision("AGDr_0020949")["primary_review"]
+    rejected = db.annotation_decision("AGDr_0021695")["primary_review"]
+    instances = db.find_structural_instances("AGDr_0020949")
+```
+
+Every slot is tied to its original parent and metabolite. A variable
+repeat cannot inherit a fixed length from another compound with the
+same representative graph. A standard InChI alone cannot resolve a
+mobile hydrogen. Multiple sources for the same slot are retained together.
+The separate model composition, literal acid drawing and projected ion
+must each pass their own checks.
+
+`primary_slot.csv` has 169 decisions (153 supported); `primary_review.csv`
+has 115 complete equations and 13 refusals. `primary_prior_*.csv` preserves
+the pre-review evidence, and `primary_recovered.csv` is the delta.
+The R22 `acid_*` tables now contain both releases' ions; their IDs remain
+content-based. `acid_equation.ez_ready` describes chemistry only. Read
+`annotation_lookup`, `annotation_decision` and the matching EC index for
+actual handoff eligibility. None of the 115 gains inherited an EC, GPR
+or nonzero flux; the R23 primary catalytic review added no EC pairs.
+
 ## R22: phosphate ions
 
 Use the pinned R21 master, EC index and raw chemical archives, including

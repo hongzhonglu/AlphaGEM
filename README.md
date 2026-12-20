@@ -218,6 +218,7 @@ Usage:
     Use `python -m src.agd_formula_recovery` with the frozen R2 snapshot to recheck source chemistry, recover supported forms and export the R3 usability ledger.
   - [AGD R8 structural alternatives](docs/agd-formula.md#r8-structural-alternatives): `python -m src.agd_variant_resolution` reconciles source versions, molecular forms, and EC evidence. The paired `ec.sqlite` excludes unconfirmed assignments; inspect these with `structural_assignments`.
   - [AGD R9 source reconciliation](docs/agd-formula.md#r9-source-reconciliation): `python -m src.agd_source_reconciliation` checks original signed equations, structural alternatives and EC splits. Use `source_reconciliation` for individual decisions and the paired index for preparation only.
+  - [AGD R23: primary molecule evidence](docs/agd-formula.md#r23-primary-molecule-evidence): inspect the exact missing source slots, accepted drawings and rejected polymers for 128 original equations.
   - [AGD R22: phosphate ions](docs/agd-formula.md#r22-phosphate-ions): query separate, charge-balanced ionic children and the original source column without inheriting ECs or flux.
   - [AGD R21: structural alternatives](docs/agd-formula.md#r21-structural-alternatives): inspect full structural variants, retained address ranges, transport evidence and current EC matches without relying on a historical synonym.
   - [AGD R20: original structures and ECs](docs/agd-formula.md#r20-original-structures-and-ecs): inspect scoped BiGG and Human-GEM drawings, alternative charge forms and the EC-specific preparation decision.

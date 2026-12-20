@@ -7,11 +7,13 @@ from .agd_union_prepare import dump
 
 
 def _labels(db):
-    db.execute("""CREATE TABLE acid_label(equation_id TEXT REFERENCES acid_equation,ec TEXT,
+    db.execute("""CREATE TABLE IF NOT EXISTS acid_label(equation_id TEXT REFERENCES acid_equation,ec TEXT,
             ready INTEGER NOT NULL CHECK(ready IN (0,1)),evidence TEXT NOT NULL CHECK(json_valid(evidence)),
             PRIMARY KEY(equation_id,ec)) WITHOUT ROWID""")
     for rid, ec, accession, raw in db.execute("""SELECT equation_id,ec,accession,detail
-            FROM acid_scope WHERE decision='registered' ORDER BY 1,2,3"""):
+            FROM acid_scope s WHERE decision='registered'
+            AND NOT EXISTS(SELECT 1 FROM acid_label l WHERE l.equation_id=s.equation_id AND l.ec=s.ec)
+            ORDER BY 1,2,3"""):
         proof = json.loads(raw)
         ready, reps = proof["ready"], proof["represented_by"]
         row = db.execute("SELECT chemical_key,ez_ready FROM acid_equation WHERE id=?", (rid,)).fetchone()
@@ -72,8 +74,8 @@ def _project(db):
         FROM broad_drawing d LEFT JOIN gains g ON d.id=g.uid""")
 
 
-def _outcomes(db):
-    db.execute("""CREATE TABLE acid_outcome(
+def _outcomes(db, *, refresh=False):
+    db.execute("""CREATE TABLE IF NOT EXISTS acid_outcome(
         id TEXT PRIMARY KEY,name TEXT NOT NULL,kind TEXT NOT NULL,partition TEXT NOT NULL,
         structure TEXT NOT NULL,strict_structure INTEGER NOT NULL,ec TEXT NOT NULL,ec_decision TEXT NOT NULL,
         handoff INTEGER NOT NULL,children INTEGER NOT NULL,detail TEXT NOT NULL CHECK(json_valid(detail)),
@@ -82,8 +84,12 @@ def _outcomes(db):
     statuses = dict(db.execute("SELECT parent,decision FROM acid_original"))
     links = {p: (c, json.loads(raw)) for p, c, raw in db.execute("SELECT parent,child,proof FROM acid_added")}
     origins = defaultdict(list)
-    db.execute("""INSERT INTO acid_outcome SELECT * FROM broad_outcome
-                  WHERE id NOT IN (SELECT parent FROM acid_original)""")
+    if refresh:
+        db.execute("""DELETE FROM acid_outcome WHERE id IN (SELECT parent FROM acid_original)
+                      OR id IN (SELECT id FROM acid_equation)""")
+    else:
+        db.execute("""INSERT INTO acid_outcome SELECT * FROM broad_outcome
+                      WHERE id NOT IN (SELECT parent FROM acid_original)""")
     for row in db.execute("SELECT * FROM broad_outcome WHERE id IN (SELECT parent FROM acid_original)"):
         p, name, kind, part, state, strict, ec, reason, ready, count, raw = row
         info = json.loads(raw)
@@ -132,10 +138,23 @@ def _outcomes(db):
                 new_handoffs=sum(d["ready"] for pairs in labels.values() for d in pairs.values()))
 
 
-def overlay(db):
+def overlay(db, *, extend=False):
+    prior = {}
+    if extend:
+        n, l, h = db.execute("""SELECT count(DISTINCT equation_id),count(*),coalesce(sum(ready),0)
+                               FROM acid_label""").fetchone()
+        # Registration already appended the new links. Only children previously
+        # present in the outcome ledger belong to the historical population.
+        recovered, = db.execute("""SELECT count(*) FROM acid_added a JOIN acid_outcome o
+                                   ON a.parent=o.id WHERE o.children>0""").fetchone()
+        prior = dict(added_labelled_equations=n, added_pairs=l, new_handoffs=h, recovered_parents=recovered)
     _labels(db)
-    _project(db)
-    return _outcomes(db)
+    if not extend:
+        _project(db)
+    report = _outcomes(db, refresh=extend)
+    for key, count in prior.items():
+        report[key] -= count
+    return report
 
 
 def attach(db, parent, item):

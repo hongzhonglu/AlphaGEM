@@ -699,6 +699,12 @@ class AGDReactionDatabase:
         row = self.db.execute(f"SELECT * FROM {table} WHERE id=?", (rid,))
         result = dict(zip((v[0] for v in row.description), row.fetchone(), strict=True))
         result["detail"] = json.loads(result["detail"])
+        if self._has_table("primary_review"):
+            review = self.db.execute("SELECT decision,detail FROM primary_review WHERE parent=?", (rid,)).fetchone()
+            if review:
+                slots = {m: dict(decision=state, **json.loads(raw)) for m, state, raw in self.db.execute(
+                    "SELECT mid,decision,detail FROM primary_slot WHERE parent=? ORDER BY mid", (rid,))}
+                result["primary_review"] = dict(decision=review[0], slots=slots, **json.loads(review[1]))
         return result
 
     def get_structure_assignment(self, assignment_id):

@@ -20,10 +20,17 @@ _BASE = "outputs/agd-broad-audit-20261221/AGD-v2.7-R21"
 _PIN = "81120e52282f3830a679d08715be0ba6ce74d1a05960abd338f701c9656e74f8"
 
 
-def _validate(db, base):
-    n = check_previous_tables(db, base)
+def _validate(db, base, *, extend=False):
+    extra = {}
+    if extend:
+        extra = dict(append=("acid_compound", "acid_term", "acid_equation", "acid_side",
+                             "acid_added", "acid_gap", "acid_scope", "acid_label"),
+                     archives={"acid_original": "primary_prior_original", "acid_outcome": "primary_prior_outcome"})
+    n = check_previous_tables(db, base, **extra)
     for view in ("replay_active_instance", "replay_equation", "annotation_lookup"):
-        old, saved = "previous." + view, "main.acid_prior_" + view
+        if extend and db.execute(f"SELECT * FROM previous.{view} EXCEPT SELECT * FROM main.{view} LIMIT 1").fetchone():
+            raise ValueError("Lost previous projection: " + view)
+        old, saved = ("previous.acid_prior_" if extend else "previous.") + view, "main.acid_prior_" + view
         for left, right in ((old, saved), (saved, old)):
             if db.execute(f"SELECT * FROM {left} EXCEPT SELECT * FROM {right} LIMIT 1").fetchone():
                 raise ValueError("R21 projection not preserved: " + view)
@@ -55,7 +62,7 @@ def _validate(db, base):
         """SELECT a.parent FROM acid_added a JOIN acid_outcome p ON p.id=a.parent
            JOIN acid_outcome c ON c.id=a.child
            WHERE p.partition!=c.partition OR p.strict_structure OR NOT c.strict_structure""",
-        """SELECT id FROM acid_equation INTERSECT SELECT id FROM previous.replay_equation""",
+        """SELECT id FROM acid_equation INTERSECT SELECT id FROM main.acid_prior_replay_equation""",
         """SELECT id FROM acid_compound INTERSECT SELECT id FROM previous.finite_compound""",
         """SELECT id FROM acid_equation EXCEPT SELECT equation_id FROM acid_gap""",
         """SELECT id FROM acid_equation EXCEPT SELECT child FROM acid_added""",
@@ -101,20 +108,32 @@ def _export(db, stage):
     return stats
 
 
-def build(root, output):
+def copy_archives(base, stage, hashes):
+    for name, sha in hashes.items():
+        if name.startswith(("open_pool/", "routing/")) or name in (
+                "drawing.csv", "record.csv", "factor.csv", "space.csv", "address.csv",
+                "origin.csv", "form.csv", "locant.csv", "withheld.csv",
+                "digits.jsonl", "digit.csv", "domain.csv", "inverse.csv", "inverse_match.csv",
+                "broad_domain.csv", "broad_inverse.csv", "broad_digit.csv", "match.csv"):
+            (stage / name).parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(_check(base / name, sha), stage / name)
+            _check(stage / name, sha)
+
+
+def publish(root, output, *, base_dir, pin, release, previous, version, supplement=None):
     from . import agd_acid_originals, agd_acid_register, agd_acid_scope, agd_acid_overlay
     from .agd_union_export import export
 
     root, output = Path(root).resolve(), Path(output).resolve()
-    base = root / _BASE
+    base = root / base_dir
     if output.exists():
         raise FileExistsError(output)
     output.parent.mkdir(exist_ok=True, parents=True)
-    prior = json.loads(_check(base / "summary.json", _PIN).read_bytes())
+    prior = json.loads(_check(base / "summary.json", pin).read_bytes())
     hashes = prior["output_sha256"]
     src = _check(base / _MASTER, hashes[_MASTER])
     _check(base / "ec.sqlite", hashes["ec.sqlite"])
-    report = dict(release=_ACID, previous_master=hashes[_MASTER], previous_manifest=_PIN,
+    report = dict(release=release, previous_master=hashes[_MASTER], previous_manifest=pin,
                   previous_coverage=prior["coverage"], routing=prior["routing"])
     with TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp) / "release"
@@ -124,10 +143,14 @@ def build(root, output):
         _check(master, hashes[_MASTER])
         with closing(sqlite3.connect(master.as_uri(), uri=True)) as db, db:
             db.execute("PRAGMA foreign_keys=ON")
-            report["originals"] = agd_acid_originals.audit(root, db)
-            report["registered"] = agd_acid_register.register(db)
-            report["scope"] = agd_acid_scope.audit(root, db)
-            report["outcomes"] = agd_acid_overlay.overlay(db)
+            extend = supplement is not None
+            if extend:
+                report["primary"] = supplement.audit(root, db)
+            else:
+                report["originals"] = agd_acid_originals.audit(root, db)
+            report["registered"] = agd_acid_register.register(db, extend=extend)
+            report["scope"] = agd_acid_scope.audit(root, db, extend=extend)
+            report["outcomes"] = agd_acid_overlay.overlay(db, extend=extend)
             n, origins, verified = db.execute("""SELECT count(*),sum(origins),sum(verified>0)
                 FROM acid_drawing""").fetchone()
             report["catalogue"] = dict(prior["catalogue"], distinct_drawings=n, verified_drawings=verified)
@@ -135,30 +158,34 @@ def build(root, output):
                 raise ValueError("Lost structure addresses")
             print("Decisions", report["outcomes"], flush=True)
             db.commit()
-            report["verified_tables"] = _validate(db, base)
+            report["verified_tables"] = _validate(db, base, extend=extend)
+            if extend:
+                report["delta"] = supplement.validate_export(db, stage)
+                if (report["delta"]["added"] != report["outcomes"]["recovered_parents"]
+                        or report["delta"]["added"] != report["primary"]["reviews"].get("complete", 0)
+                        or report["delta"]["equation"] != report["registered"]["new_equations"]
+                        or report["delta"]["compound"] != report["registered"]["new_compounds"]
+                        or report["delta"]["label"] != report["outcomes"]["added_pairs"]):
+                    raise ValueError("Incremental counts do not match the previous release")
             report["coverage"] = _export(db, stage)
             print("Coverage", report["coverage"], flush=True)
-        for name, sha in hashes.items():
-            if name.startswith(("open_pool/", "routing/")) or name in (
-                    "drawing.csv", "record.csv", "factor.csv", "space.csv", "address.csv",
-                    "origin.csv", "form.csv", "locant.csv", "withheld.csv",
-                    "digits.jsonl", "digit.csv", "domain.csv", "inverse.csv", "inverse_match.csv",
-                    "broad_domain.csv", "broad_inverse.csv", "broad_digit.csv", "match.csv"):
-                (stage / name).parent.mkdir(exist_ok=True, parents=True)
-                shutil.copyfile(_check(base / name, sha), stage / name)
-                _check(stage / name, sha)
+        copy_archives(base, stage, hashes)
         report["closed_exports"] = export(master, stage / "annotation_pool")
         frozen = _check(root / "outputs/ec-v2-20261216/coverage/ec.sqlite",
                         prior["regression"]["inputs"]["coverage/ec.sqlite"])
-        report["index"] = build_index(master, frozen, stage / "ec.sqlite", release=_ACID)
+        report["index"] = build_index(master, frozen, stage / "ec.sqlite", release=release)
         report["regression"] = regression(root, base, master, stage / "regression",
-                                          pin=_PIN, previous="r21", version="r22")
+                                          pin=pin, previous=previous, version=version)
         _check(src, hashes[_MASTER])
         report["output_sha256"] = {str(p.relative_to(stage)): file_sha256(p)
                                    for p in sorted(stage.rglob("*")) if p.is_file()}
         (stage / "summary.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
         stage.rename(output)
     return report
+
+
+def build(root, output):
+    return publish(root, output, base_dir=_BASE, pin=_PIN, release=_ACID, previous="r21", version="r22")
 
 
 if __name__ == "__main__":

@@ -34,8 +34,9 @@ _CROSS = "AGD v2.7-R19"
 _DIRECT = "AGD v2.7-R20"
 _BROAD = "AGD v2.7-R21"
 _ACID = "AGD v2.7-R22"
+_PRIMARY = "AGD v2.7-R23"
 _RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED,
-             _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE, _CROSS, _DIRECT, _BROAD, _ACID)
+             _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE, _CROSS, _DIRECT, _BROAD, _ACID, _PRIMARY)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -468,6 +469,26 @@ def _verify(db, digest, release=_RELEASE):
         ):
             if db.execute(query + " LIMIT 1").fetchone():
                 raise ValueError("Inconsistent R22 ledger: " + query)
+    if release in _RELEASES[17:]:
+        for query in (
+            """SELECT parent FROM agd.primary_prior_original EXCEPT SELECT parent FROM agd.primary_review""",
+            """SELECT parent FROM agd.primary_review EXCEPT SELECT parent FROM agd.primary_prior_original""",
+            """SELECT p.parent,j.key FROM agd.primary_prior_original p,json_each(p.detail,'$.missing') j
+               EXCEPT SELECT parent,mid FROM agd.primary_slot""",
+            """SELECT parent,mid FROM agd.primary_slot EXCEPT
+               SELECT p.parent,j.key FROM agd.primary_prior_original p,json_each(p.detail,'$.missing') j""",
+            """SELECT parent FROM agd.primary_review r WHERE (r.decision='complete') !=
+               (NOT EXISTS (SELECT 1 FROM agd.primary_slot s WHERE s.parent=r.parent AND s.decision!='verified'))
+               OR (r.decision='complete') != (EXISTS (SELECT 1 FROM agd.acid_added a WHERE a.parent=r.parent))""",
+            """SELECT parent FROM agd.primary_slot WHERE decision='verified'
+               AND (coalesce(json_array_length(detail,'$.evidence'),0)=0 OR EXISTS (
+               SELECT 1 FROM json_each(detail,'$.failures') j WHERE json_extract(j.value,'$.audit')='KEGG'
+               AND json_extract(j.value,'$.reason') IN ('variable_or_missing_formula','unsupported_repeat')))""",
+            """SELECT a.child FROM agd.primary_review r JOIN agd.acid_added a USING(parent)
+               WHERE r.decision='complete' EXCEPT SELECT id FROM agd.acid_equation""",
+        ):
+            if db.execute(query + " LIMIT 1").fetchone():
+                raise ValueError("Inconsistent R23 review: " + query)
     if content_digest(aliases) != _ALIAS_DIGEST:
         raise ValueError("Different R6 EC normalization")
     _compare(db, "annotation_pair", _PAIR.format(prefix="agd."))

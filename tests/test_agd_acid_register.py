@@ -26,7 +26,7 @@ def _example():
 
 
 def test_acid_reference_does_not_prove_the_ionic_full_key():
-    entry = dict(source="ChEBI", accession="CHEBI:fixture", form="acid", inchikey=_ACID_KEY,
+    entry = dict(source="ChEBI", accession="CHEBI:12345", form="acid", inchikey=_ACID_KEY,
                  graph=_ACID[3], formula=_ACID[1], charge=0, inchi=Chem.MolToInchi(Chem.MolFromSmiles(_ACID[3])))
     proof = dict(original=dict(name=_ACID[0], graph=_ACID[3], formula=_ACID[1], charge=0, inchikey=_ACID_KEY),
                  graph=_ION[3], formula=_ION[1], charge=-1, inchikey=_ION_KEY, evidence=[entry],
@@ -34,7 +34,8 @@ def test_acid_reference_does_not_prove_the_ionic_full_key():
                  sites=[dict(center=3, element="P", hydroxyl=5, oxo=[4])],
                  forward=[[5, 5, "O", -1]], reverse=[[5, 5, "O", 1]])
     assert _ion(_ACID, proof)["inchikeys"] == [_ACID_KEY, _ION_KEY]
-    for change in ({"evidence": []}, {"inchikey": _ACID_KEY}, {"formula": _ACID[1]}, {"charge": 0},
+    for change in ({"evidence": []}, {"evidence": [dict(entry, accession="CHEBI:fixture")]},
+                   {"inchikey": _ACID_KEY}, {"formula": _ACID[1]}, {"charge": 0},
                    {"evidence": [dict(entry, form="ion")]}, {"reverse": []}):
         with pytest.raises(ValueError):
             _ion(_ACID, {**proof, **change})
