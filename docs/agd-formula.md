@@ -1,5 +1,67 @@
 # AGD: closed R-derived annotations
 
+## R6: annotation catalogue
+
+R6 adds a searchable evidence layer without changing any R5 reaction,
+constraint, GPR or solver column. Run with the pinned upstream files, the
+local Qwen3 8B weights/server and the frozen 18-archive and 100-case inputs:
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_annotation_union \
+    --resource-root . --r3 outputs/agd-formula-recovery-20261217/AGD-v2.7-R3 \
+    --r5 outputs/agd-family-retention-20261217/AGD-v2.7-R5 \
+    --work outputs/agd-annotation-union-20261220 --extract-missing \
+    --output /path/to/new/AGD-v2.7-R6
+conda run -n AlphaGEM python -m src.agd_union_review /path/to/new/AGD-v2.7-R6 /path/to/new/scope
+```
+
+The four source packages under `--work/inputs/` contain ordered sources and
+compounds. The optional extraction flag reconstructs absent packages from
+local archives, including the cached KEGG originals in
+`outputs/agd-annotation-union-20261220/inputs/external-raw/`. Files are
+version-locked, not downloaded on demand. The manifest describes MNX 4.5,
+Rhea 143 (masters, not four counts per direction), ModelSEED, BiGG 1.6,
+KEGG (2026-12-16 roster and historical items), archived MetaCyc, and
+VMH/SABIO-RK via MNX cross-references. This is not a census of live sites.
+The supplementary MNX projections, including 246 ModelSEED records absent
+from the publisher packages and one BiGG sink, cannot create new equations.
+One MetaCyc registration has no corresponding source equation. It remains
+marked `registration_only`. R5 historical IDs are checked separately from
+the chemical outcome of the corresponding source packets.
+
+```python
+from src.agd_reaction_database import AGDReactionDatabase
+
+with AGDReactionDatabase("/path/to/new/AGD-v2.7-R6/alphagem_master.sqlite") as db:
+    evidence = db.find_annotation_equations("4.4.1.13")
+    handoff = db.find_annotation_equations("4.4.1.13", ez_only=True)
+    equation = db.get_annotation_equation(evidence[0]["equation_id"])
+```
+
+- `annotation_inventory` and `equations.csv` give one row per retained
+  equation. Read `lookup_ec` for all labels and `verified_scope_ec` to exclude
+  unverified IDs and EC 7 links without transport roles. Neither field
+  establishes substrate specificity. `annotation_ec` records normalized and
+  raw evidence; `annotation_lookup` collapses each EC/equation pair and flags
+  inheritance. `annotation_alias` resolves every eligible R5 ID and chain
+  instance, including those reusing open columns.
+- `sources.csv` and `annotation_source` record one result per source ID.
+  `annotation_origin` preserves historical registrations independently.
+  `routing/` records real local model calls for each distinct evidence
+  profile. These only order the checks. Unique molecular graphs, isotope
+  and stereo checks, exact charge and composition, signed rational ratios
+  and relative membrane sites govern admission. Reverse/scaled equations
+  share an entry. A form change needs reversible site edits and per-role
+  proton accounting. For a previous publisher link a same-charge tautomer
+  also requires mutual explicit enumeration. Unproven variants remain
+  separate forms; counts do not estimate distinct enzymatic activities.
+- `open_pool/` is copied byte-for-byte. `annotation_pool/` contains
+  zero-bound metabolic and transport exports with no GPR. The paired
+  `ec.sqlite` is for [preparation only](ec-handoff.md). The regression
+  directory compares metabolic lookup and strict handoff separately. The
+  optional scope report includes transport. No model rebuilding, inference
+  or automatic change of the production reference occurs.
+
 ## R5: model pool and family evidence
 
 Build into a new directory with R3/R4 and their archived inputs available:

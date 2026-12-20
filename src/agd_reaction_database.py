@@ -287,6 +287,26 @@ class AGDReactionDatabase:
         )
         return [dict(row, annotation_only=bool(row["annotation_only"])) for row in rows]
 
+    def find_annotation_equations(self, ec, *, partition=None, ez_only=False):
+        """R6 EC evidence, including closed, derived and transport equations.
+
+        The per-link eligible flag controls preparation only. Neither an EC
+        nor an inherited label grants permission to insert a model reaction.
+        """
+        from .agd_union_interface import find_annotation_equations
+
+        if not self._has_table("annotation_equation"):
+            raise ValueError("Expected an AGD R6 annotation database")
+        return find_annotation_equations(self.db, ec, partition=partition, ez_only=ez_only)
+
+    def get_annotation_equation(self, equation_id):
+        """Fetch R6 chemistry and EC evidence by canonical ID or retained alias."""
+        from .agd_union_interface import get_annotation_equation
+
+        if not self._has_table("annotation_equation"):
+            raise ValueError("Expected an AGD R6 annotation database")
+        return get_annotation_equation(self.db, equation_id)
+
     def find_generic_instances(self, *, parent_id=None, ec=None):
         """List inherited annotations, including links to reused native equations.
 
