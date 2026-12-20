@@ -153,9 +153,10 @@ def export(master: Path, out: Path) -> dict:
     with TemporaryDirectory(dir=out.parent) as tmp, _solver(), closing(sqlite3.connect(
             Path(master).resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("BEGIN")
-        total, unique, closed = db.execute("""
+        from .agd_union_interface import _display_table
+        total, unique, closed = db.execute(f"""
             SELECT count(*),count(DISTINCT id),count(*) FILTER (WHERE kind IS NOT 'open')
-            FROM annotation_equation""").fetchone()
+            FROM {_display_table(db)}""").fetchone()
         if total != unique:
             raise ValueError("Duplicate or null annotation reaction ID")
         ec, result = defaultdict(list), {}

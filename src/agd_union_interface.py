@@ -33,8 +33,9 @@ _FINITE = "AGD v2.7-R18"
 _CROSS = "AGD v2.7-R19"
 _DIRECT = "AGD v2.7-R20"
 _BROAD = "AGD v2.7-R21"
+_ACID = "AGD v2.7-R22"
 _RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED,
-             _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE, _CROSS, _DIRECT, _BROAD)
+             _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE, _CROSS, _DIRECT, _BROAD, _ACID)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -110,6 +111,8 @@ def _display_table(db):
 
 
 def _compound_table(db):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='acid_active_compound'").fetchone():
+        return "acid_active_compound"
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='finite_compound'").fetchone():
         return "finite_compound"
     return "witness_compound" if db.execute(
@@ -124,12 +127,14 @@ def _equation(db, rid):
     if row is None:
         raise KeyError(rid)
     _, name, part, kind, strict, ready, flux = row
+    compounds = _compound_table(db)
+    slots = "acid_active_term" if compounds == "acid_active_compound" else "annotation_term"
     terms = [
         dict(slot=slot, metabolite_id=mid, role=role, coefficient=Fraction(q), name=label,
              formula=formula, charge=charge, smiles=graph)
         for slot, mid, role, q, label, formula, charge, graph in db.execute(f"""
             SELECT t.slot,t.mid,t.role,t.q,c.name,c.formula,c.charge,c.smiles
-            FROM annotation_term t JOIN {_compound_table(db)} c ON c.id=t.mid
+            FROM {slots} t JOIN {compounds} c ON c.id=t.mid
             WHERE t.equation_id=? ORDER BY t.slot
         """, (rid,))
     ]
@@ -192,6 +197,13 @@ def _compare(db, name, expected):
             raise ValueError(f"R6 index differs from master: {name}")
 
 
+def _projection(release):
+    if release in _RELEASES[16:]:
+        return (_TERMS.replace("agd.annotation_term", "agd.acid_active_term"),
+                _COMPOUNDS.replace("agd.annotation_compound", "agd.acid_active_compound"))
+    return _TERMS, _COMPOUNDS
+
+
 def _verify(db, digest, release=_RELEASE):
     if dict(db.execute("SELECT key,value FROM meta")) != _metadata(digest, release):
         raise ValueError("AGD EC index metadata mismatch")
@@ -237,6 +249,8 @@ def _verify(db, digest, release=_RELEASE):
             added += " EXCEPT SELECT equation_id,ec FROM agd.direct_label"
         if release in _RELEASES[15:]:
             added += " EXCEPT SELECT equation_id,ec FROM agd.broad_label"
+        if release in _RELEASES[16:]:
+            added += " EXCEPT SELECT equation_id,ec FROM agd.acid_label"
         if db.execute("""SELECT equation_id,ec FROM agd.annotation_lookup
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_ec
                 EXCEPT SELECT equation_id,ec FROM agd.reconcile_activity""" + added + " LIMIT 1").fetchone():
@@ -371,6 +385,8 @@ def _verify(db, digest, release=_RELEASE):
                  if release in _RELEASES[14:] else "")
         if release in _RELEASES[15:]:
             extra += " EXCEPT SELECT equation_id,ec FROM agd.broad_label WHERE ready"
+        if release in _RELEASES[16:]:
+            extra += " EXCEPT SELECT equation_id,ec FROM agd.acid_label WHERE ready"
         for table, n in (("cross_outcome", 70333), ("cross_bigg_source", 28301), ("cross_drawing", 22),
                          ("cross_unassigned", 162), ("cross_transport", 49), ("cross_parent", 217)):
             if db.execute(f"SELECT count(*) FROM agd.{table}").fetchone()[0] != n:
@@ -412,6 +428,8 @@ def _verify(db, digest, release=_RELEASE):
             if db.execute(query + " LIMIT 1").fetchone():
                 raise ValueError("Inconsistent R20 ledger: " + query)
         table = "broad_outcome" if release in _RELEASES[15:] else "direct_outcome"
+        if release in _RELEASES[16:]:
+            table = "acid_outcome"
         if db.execute(f"""SELECT id,ec,strict_structure,handoff FROM agd.{table}
                 EXCEPT SELECT id,verified_scope_ec,strict_structure,eligible
                 FROM agd.annotation_inventory LIMIT 1""").fetchone():
@@ -433,11 +451,29 @@ def _verify(db, digest, release=_RELEASE):
         ):
             if db.execute(query + " LIMIT 1").fetchone():
                 raise ValueError("Inconsistent R21 ledger: " + query)
+    if release in _RELEASES[16:]:
+        for query in (
+            """SELECT equation_id,ec,ready FROM agd.acid_label
+               EXCEPT SELECT equation_id,ec,json_extract(detail,'$.ready') FROM agd.acid_scope
+               WHERE decision='registered'""",
+            """SELECT equation_id,ec FROM agd.acid_label WHERE ready
+               EXCEPT SELECT reaction_id,ec FROM ec_specific""",
+            """SELECT equation_id,ec FROM agd.acid_label WHERE NOT ready
+               INTERSECT SELECT reaction_id,ec FROM ec_specific""",
+            """SELECT id FROM agd.acid_equation WHERE flux_id IS NOT NULL OR kind!='derived'
+               OR NOT strict_structure OR partition!='metabolic'""",
+            """SELECT id FROM agd.acid_equation EXCEPT SELECT child FROM agd.acid_added""",
+            """SELECT id FROM agd.annotation_inventory EXCEPT SELECT id FROM agd.acid_outcome""",
+            """SELECT mid FROM agd.acid_term EXCEPT SELECT id FROM agd.acid_active_compound""",
+        ):
+            if db.execute(query + " LIMIT 1").fetchone():
+                raise ValueError("Inconsistent R22 ledger: " + query)
     if content_digest(aliases) != _ALIAS_DIGEST:
         raise ValueError("Different R6 EC normalization")
     _compare(db, "annotation_pair", _PAIR.format(prefix="agd."))
-    _compare(db, "term", _TERMS)
-    _compare(db, "compound", _COMPOUNDS)
+    terms, compounds = _projection(release)
+    _compare(db, "term", terms)
+    _compare(db, "compound", compounds)
     if db.execute("PRAGMA main.foreign_key_check").fetchone() or db.execute("""
         SELECT reaction_id FROM ec_specific EXCEPT SELECT reaction_id FROM term
     """).fetchone():
@@ -465,8 +501,9 @@ def build_index(master: Path, frozen: Path, target: Path, *, release=_RELEASE) -
                 if release in _RELEASES[10:]:
                     db.execute("INSERT INTO ec_alias " + _SUPPLEMENT)
                 db.execute("INSERT INTO annotation_pair " + _PAIR.format(prefix="agd."))
-                db.execute("INSERT INTO term " + _TERMS)
-                db.execute("INSERT INTO compound " + _COMPOUNDS)
+                terms, compounds = _projection(release)
+                db.execute("INSERT INTO term " + terms)
+                db.execute("INSERT INTO compound " + compounds)
             counts = _verify(db, digest, release)
             ec, n, targets = db.execute("""
                 SELECT count(DISTINCT ec),count(*),count(DISTINCT reaction_id) FROM ec_specific

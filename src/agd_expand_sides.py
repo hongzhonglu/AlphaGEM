@@ -179,6 +179,8 @@ def get_sides(db: sqlite3.Connection, equation_id: str) -> list[dict]:
     repairs = "broad_active_repair" if table == "broad_active_side" else "direct_repair"
     changes = dict(db.execute(f"SELECT mid,graph FROM {repairs} WHERE equation_id=?", (equation_id,))
                    ) if table in tables[:2] else {}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='acid_active_side'").fetchone():
+        table, compounds = "acid_active_side", "acid_active_compound"
     for side, status, raw in db.execute(f"""
         SELECT side,status,detail FROM {table} WHERE equation_id=? ORDER BY side
     """, (equation_id,)):

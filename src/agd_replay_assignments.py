@@ -182,6 +182,7 @@ def page(db, parent, start=0, limit=100):
     check_form(desc, specs, drawings)
     direct = db.execute("SELECT 1 FROM sqlite_master WHERE name='direct_receipt'").fetchone()
     broad = db.execute("SELECT 1 FROM sqlite_master WHERE name='broad_outcome'").fetchone()
+    acid = db.execute("SELECT 1 FROM sqlite_master WHERE name='acid_outcome'").fetchone()
     if broad:
         from .agd_broad_overlay import attach as broad_attach
     targets = "replay_equation" if direct else "annotation_equation"
@@ -275,9 +276,13 @@ def page(db, parent, start=0, limit=100):
                 direct_attach(db, parent, item)
             if broad and mode == "explicit":
                 broad_attach(db, parent, item)
+            if acid and mode == "explicit":
+                from .agd_acid_overlay import attach as acid_attach
+
+                acid_attach(db, parent, item)
             items.append(item)
     return dict(parent=parent, release="R12" if positional else "R11", mode=mode, assignments=count,
-                **({"review": "R21"} if broad else {"review": "R20"} if direct else
+                **({"review": "R22"} if acid else {"review": "R21"} if broad else {"review": "R20"} if direct else
                    {"review": "R17"} if original else {"review": "R16"} if domain else
                    {"review": "R15"} if registry and mode == "explicit" else {}),
                 blockers=desc["blockers"],

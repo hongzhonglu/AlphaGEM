@@ -1,5 +1,44 @@
 # AGD: closed R-derived annotations
 
+## R22: phosphate ions
+
+Use the pinned R21 master, EC index and raw chemical archives, including
+the ChEBI structure and relation snapshots. Keep each release in a new
+directory. To reproduce the evidence and retrieval checks:
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_acid_resolution \
+    --resource-root . --output /path/to/new/AGD-v2.7-R22
+```
+
+```python
+from src.agd_reaction_database import AGDReactionDatabase
+
+with AGDReactionDatabase("/path/to/new/AGD-v2.7-R22/alphagem_master.sqlite") as db:
+    link, = db.find_structural_instances("AGDr_0021451")
+    child = link["equation"]
+    origin = db.annotation_decision("AGDr_0021451")
+    status = db.annotation_decision(child["id"])
+    sides = db.annotation_sides(child["id"])
+    members = db.find_source_annotations("Rhea", "16301")["related_ionic_members"]
+```
+
+- `original.csv` records all 202 source decisions. `added.csv` links 45
+  independently addressed ionic projections to their parents. Of these,
+  42 rely on a published acid graph and a reversible local proton edit;
+  three use a published ion graph. No source equation is overwritten.
+- The 45 new equations and 22 new compounds are in `acid_equation` and
+  `acid_compound`. Read current reactions via `replay_equation`,
+  `acid_active_term`, `acid_active_compound`, and `acid_active_side` or use
+  the API. The original tables are historical. Use `annotation_lookup`
+  and the matching EC index for eligibility, not raw material readiness.
+- The closed export gives every new equation zero bounds and no GPR.
+  Only four EC links across three equations pass the primary-activity
+  review. These are class members, not proof of anomer preference. The
+  NAD hydrolysis member has a product-side ligand only after currency
+  filtering. No signed side is implied to be the biological substrate.
+  The one additional CHO retrieval is not an EZ prediction.
+
 ## R21: structural alternatives
 
 Build from the pinned R20 release and its archived primary sources. The

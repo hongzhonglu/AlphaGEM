@@ -464,6 +464,15 @@ class AGDReactionDatabase:
             if original:
                 target, decision = original[0], "verified_original_drawing"
         recovery = {}
+        if source == "Rhea" and self._has_table("acid_scope"):
+            members = [dict(equation_id=rid, ec=ec, basis=json.loads(raw)["basis"],
+                            eligible=bool(ready), source_synonym=False)
+                       for rid, ec, ready, raw in self.db.execute("""
+                           SELECT s.equation_id,s.ec,l.ready,l.evidence FROM acid_scope s
+                           JOIN acid_label l USING(equation_id,ec) WHERE s.accession=?
+                           AND s.decision='registered' ORDER BY 1,2""", (accession,))]
+            if members:
+                recovery["related_ionic_members"] = members
         if source == "Rhea" and self._has_table("cross_transport"):
             checks = []
             for rid, ec, state, raw in self.db.execute("""SELECT equation_id,ec,decision,detail
@@ -537,6 +546,24 @@ class AGDReactionDatabase:
                     raise ValueError("Invalid projected origin: " + accession)
                 recovery["recovery"] = dict(parent=target, child=child, prior_decision=decision, **proof)
                 decision = "verified_structural_instance"
+        if not target and self._has_table("acid_added"):
+            record = self.db.execute("""SELECT a.parent,a.child,a.proof,o.source_chemical_key,e.chemical_key
+                FROM acid_original o JOIN acid_added a USING(parent)
+                JOIN replay_equation e ON a.child=e.id WHERE o.source=? AND o.accession=?
+                AND o.decision IN ('registered','verified_normalization') AND e.strict_structure""",
+                                     (source, accession)).fetchone()
+            if record:
+                from .agd_ionic_assignments import _signature
+
+                target, child, raw, acid, ion = record
+                proof = json.loads(raw)
+                if ((proof["source"], proof["accession"]) != (source, accession) or acid == ion
+                        or _signature(proof["original_terms"])[1] != acid
+                        or _signature(proof["registered_terms"])[1] != ion
+                        or proof["source_chemical_key"] != acid or proof["chemical_key"] != ion):
+                    raise ValueError("Changed acid origin: " + accession)
+                recovery["recovery"] = dict(parent=target, child=child, prior_decision=decision, **proof)
+                decision = "verified_ionic_instance"
         if not target and self._has_table("finite_missing_trial"):
             from .agd_finite_original import source_recovery
 
@@ -608,6 +635,9 @@ class AGDReactionDatabase:
         rid = self.get_annotation_equation(equation_id)["equation_id"]
         decision = self.db.execute("SELECT decision,detail FROM reconcile_decision WHERE equation_id=?",
                                    (rid,)).fetchone()
+        if not decision and self._has_table("acid_equation") and self.db.execute(
+                "SELECT 1 FROM acid_equation WHERE id=?", (rid,)).fetchone():
+            raise KeyError("Ionic instance is outside the R9 snapshot: " + rid)
         trials = [dict(method=method, changes=json.loads(changes), child=child, decision=label,
                        detail=json.loads(raw)) for method, changes, child, label, raw in self.db.execute(
             """SELECT method,changes,child,decision,detail FROM reconcile_trial
@@ -662,7 +692,8 @@ class AGDReactionDatabase:
         if not self._has_table("boundary_outcome"):
             raise ValueError("Expected an AGD R14 decision ledger")
         rid = self.get_annotation_equation(equation_id)["equation_id"]
-        snapshots = ("broad_outcome", "direct_outcome", "cross_outcome", "finite_outcome", "original_outcome", "domain_outcome",
+        snapshots = ("acid_outcome", "broad_outcome", "direct_outcome", "cross_outcome", "finite_outcome",
+                     "original_outcome", "domain_outcome",
                      "witness_outcome", "boundary_outcome")
         table = next(t for t in snapshots if self._has_table(t))
         row = self.db.execute(f"SELECT * FROM {table} WHERE id=?", (rid,))
@@ -704,7 +735,17 @@ class AGDReactionDatabase:
                     result["verified_count"] += 1
                     result["same_graph"] = origin.get("verified_equation") or origin.get("verified_child")
         if broad:
-            return read_broad(self.db, assignment_id, result)
+            result = read_broad(self.db, assignment_id, result)
+        if self._has_table("acid_added"):
+            from .agd_acid_overlay import attach as acid_attach
+
+            for origin in result["origins"]:
+                acid_attach(self.db, origin["parent"], origin)
+                if "prior_r21" in origin:
+                    if result["same_graph"] not in (None, origin["verified_child"]):
+                        raise ValueError("Competing ion projection: " + assignment_id)
+                    result["same_graph"] = origin["verified_child"]
+                    result["verified_count"] += 1
         return result
 
     def get_structure_address(self, address):
