@@ -46,10 +46,11 @@ _CLASS_EDGES = "AGD v2.7-R31"
 _PRIMARY_CLASSES = "AGD v2.7-R32"
 _NEUTRAL_CLASSES = "AGD v2.7-R33"
 _CLASS_PATHS = "AGD v2.7-R34"
+_ONTOLOGY_MEMBERS = "AGD v2.7-R35"
 _RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED,
              _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE, _CROSS, _DIRECT, _BROAD, _ACID, _PRIMARY,
              _CLAUSES, _PAIRED, _ALTERNATIVE, _SERIES, _RELATIVE, _PARENT, _DISCREPANCY, _CLASS_EDGES,
-             _PRIMARY_CLASSES, _NEUTRAL_CLASSES, _CLASS_PATHS)
+             _PRIMARY_CLASSES, _NEUTRAL_CLASSES, _CLASS_PATHS, _ONTOLOGY_MEMBERS)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -433,6 +434,28 @@ def _verify(db, digest, release=_RELEASE):
                             OR json_array_length(p.value,'$.links') IS NOT json_array_length(p.value,'$.checks')))
              LIMIT 1""").fetchone():
             raise ValueError("Incomplete R34 path evidence")
+    if release in _RELEASES[29:]:
+        if db.execute("""SELECT 1 FROM agd.supplement_review r WHERE release='r35' AND decision='verified'
+            AND (json_extract(detail,'$.chemical_check') IS NOT 'verified'
+              OR CASE json_extract(detail,'$.relation')
+                WHEN 'shared_master_go_annotation' THEN
+                  json_extract(detail,'$.go_authorizes_ec') IS NOT 0
+                  OR json_extract(detail,'$.directional_claim') IS NOT 0
+                  OR json_array_length(detail,'$.prior_vetoes') IS NOT 0
+                  OR COALESCE(json_array_length(detail,'$.go_terms'),0)<1
+                  OR json_array_length(detail,'$.go_terms') IS NOT json_array_length(detail,'$.go_evidence')
+                  OR abs(coalesce(json_extract(detail,'$.sign'),0))<>1
+                  OR json_extract(detail,'$.sign') IS NOT json_extract(detail,'$.proof.direction_sign')
+                  OR (json_extract(detail,'$.proof.family')='amide'
+                      AND json_extract(detail,'$.proof.subtype_aligned') IS NOT 1)
+                WHEN 'rdfs:subClassOf' THEN
+                  json_extract(detail,'$.proof.method') IS NOT 'explicit_flavin_intermediate'
+                  OR json_extract(detail,'$.proof.excluded') IS NOT 0
+                  OR NOT EXISTS (SELECT 1 FROM agd.supplement_review old WHERE old.release='r34'
+                     AND old.decision='carrier_class_unverified' AND old.equation_id=r.equation_id
+                     AND old.accession=r.accession AND old.parent=r.parent AND old.ec=r.ec)
+                ELSE 1 END) LIMIT 1""").fetchone():
+            raise ValueError("Inconsistent R35 chemical evidence")
     if release in _RELEASES[20:]:
         domain_eligible = "(SELECT equation_id,ec FROM agd.domain_eligible UNION SELECT * FROM agd.alternative_ready)"
         for query in (
