@@ -20,15 +20,21 @@ _BASE = "outputs/agd-broad-audit-20261221/AGD-v2.7-R21"
 _PIN = "81120e52282f3830a679d08715be0ba6ce74d1a05960abd338f701c9656e74f8"
 
 
-def _validate(db, base, *, extend=False):
+def _validate(db, base, *, extend=False, clauses=False):
     extra = {}
-    if extend:
+    if clauses:
+        extra = dict(append=("acid_scope", "acid_label"),
+                     archives={"acid_gap": "clause_prior_gap", "acid_outcome": "clause_prior_outcome"})
+    elif extend:
         extra = dict(append=("acid_compound", "acid_term", "acid_equation", "acid_side",
                              "acid_added", "acid_gap", "acid_scope", "acid_label"),
                      archives={"acid_original": "primary_prior_original", "acid_outcome": "primary_prior_outcome"})
     n = check_previous_tables(db, base, **extra)
     for view in ("replay_active_instance", "replay_equation", "annotation_lookup"):
-        if extend and db.execute(f"SELECT * FROM previous.{view} EXCEPT SELECT * FROM main.{view} LIMIT 1").fetchone():
+        exception = (" WHERE id NOT IN (SELECT equation_id FROM clause_grant)"
+                     if clauses and view == "replay_equation" else "")
+        if extend and db.execute(f"SELECT * FROM previous.{view}{exception} EXCEPT "
+                                 f"SELECT * FROM main.{view} LIMIT 1").fetchone():
             raise ValueError("Lost previous projection: " + view)
         old, saved = ("previous.acid_prior_" if extend else "previous.") + view, "main.acid_prior_" + view
         for left, right in ((old, saved), (saved, old)):
@@ -120,7 +126,7 @@ def copy_archives(base, stage, hashes):
             _check(stage / name, sha)
 
 
-def publish(root, output, *, base_dir, pin, release, previous, version, supplement=None):
+def publish(root, output, *, base_dir, pin, release, previous, version, supplement=None, clauses=None):
     from . import agd_acid_originals, agd_acid_register, agd_acid_scope, agd_acid_overlay
     from .agd_union_export import export
 
@@ -143,13 +149,16 @@ def publish(root, output, *, base_dir, pin, release, previous, version, suppleme
         _check(master, hashes[_MASTER])
         with closing(sqlite3.connect(master.as_uri(), uri=True)) as db, db:
             db.execute("PRAGMA foreign_keys=ON")
-            extend = supplement is not None
-            if extend:
+            extend = supplement is not None or clauses is not None
+            if clauses:
+                report["scope"] = clauses.audit(root, db)
+            elif supplement:
                 report["primary"] = supplement.audit(root, db)
             else:
                 report["originals"] = agd_acid_originals.audit(root, db)
-            report["registered"] = agd_acid_register.register(db, extend=extend)
-            report["scope"] = agd_acid_scope.audit(root, db, extend=extend)
+            if not clauses:
+                report["registered"] = agd_acid_register.register(db, extend=extend)
+                report["scope"] = agd_acid_scope.audit(root, db, extend=extend)
             report["outcomes"] = agd_acid_overlay.overlay(db, extend=extend)
             n, origins, verified = db.execute("""SELECT count(*),sum(origins),sum(verified>0)
                 FROM acid_drawing""").fetchone()
@@ -158,8 +167,13 @@ def publish(root, output, *, base_dir, pin, release, previous, version, suppleme
                 raise ValueError("Lost structure addresses")
             print("Decisions", report["outcomes"], flush=True)
             db.commit()
-            report["verified_tables"] = _validate(db, base, extend=extend)
-            if extend:
+            report["verified_tables"] = _validate(db, base, extend=extend, clauses=bool(clauses))
+            if clauses:
+                report["delta"] = clauses.validate_export(db, stage)
+                if (report["delta"]["grants"] != report["outcomes"]["added_pairs"]
+                        or report["delta"]["handoffs"] != report["outcomes"]["new_handoffs"]):
+                    raise ValueError("Inconsistent EC gains")
+            elif supplement:
                 report["delta"] = supplement.validate_export(db, stage)
                 if (report["delta"]["added"] != report["outcomes"]["recovered_parents"]
                         or report["delta"]["added"] != report["primary"]["reviews"].get("complete", 0)

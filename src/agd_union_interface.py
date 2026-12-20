@@ -35,8 +35,9 @@ _DIRECT = "AGD v2.7-R20"
 _BROAD = "AGD v2.7-R21"
 _ACID = "AGD v2.7-R22"
 _PRIMARY = "AGD v2.7-R23"
+_CLAUSES = "AGD v2.7-R24"
 _RELEASES = (_RELEASE, _EXPANDED, _VARIANTS, _RECONCILED, _IONIC, _REPLAYED, _POSITION, _RECOVERED,
-             _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE, _CROSS, _DIRECT, _BROAD, _ACID, _PRIMARY)
+             _BOUNDARY, _WITNESS, _DOMAIN, _ORIGINAL, _FINITE, _CROSS, _DIRECT, _BROAD, _ACID, _PRIMARY, _CLAUSES)
 _MASTER = "alphagem_master.sqlite"
 _INDEX = "ec.sqlite"
 # Verified ec_alias rows in the frozen AGD v2.7 coverage index.
@@ -489,6 +490,21 @@ def _verify(db, digest, release=_RELEASE):
         ):
             if db.execute(query + " LIMIT 1").fetchone():
                 raise ValueError("Inconsistent R23 review: " + query)
+    if release in _RELEASES[18:]:
+        for query in (
+            """SELECT equation_id,ec,ready FROM agd.clause_grant
+               EXCEPT SELECT equation_id,ec,ready FROM agd.acid_label""",
+            """SELECT equation_id,ec,accession FROM agd.clause_grant EXCEPT
+               SELECT equation_id,ec,accession FROM agd.clause_trial WHERE decision='registered'""",
+            """SELECT equation_id,ec FROM agd.clause_grant WHERE ready
+               EXCEPT SELECT reaction_id,ec FROM ec_specific""",
+            """SELECT equation_id,ec FROM agd.clause_grant WHERE NOT ready
+               INTERSECT SELECT reaction_id,ec FROM ec_specific""",
+            """SELECT equation_id,ec FROM agd.clause_grant WHERE source='KEGG'
+               EXCEPT SELECT equation_id,ec FROM agd.clause_kegg WHERE decision='confirmed_hierarchy_member'""",
+        ):
+            if db.execute(query + " LIMIT 1").fetchone():
+                raise ValueError("Inconsistent R24 review: " + query)
     if content_digest(aliases) != _ALIAS_DIGEST:
         raise ValueError("Different R6 EC normalization")
     _compare(db, "annotation_pair", _PAIR.format(prefix="agd."))

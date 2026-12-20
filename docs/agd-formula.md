@@ -1,5 +1,39 @@
 # AGD: closed R-derived annotations
 
+## R24: catalytic clauses
+
+Re-evaluate all 160 R22/R23 ionic children, including those whose parents
+have no EC. Start from the pinned R23 release, its source snapshots and
+`outputs/agd-primary-clauses-20261221/` (including `classes/` and
+`repeat/`). Use an empty destination:
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_clause_resolution \
+    --resource-root . --output /path/to/new/AGD-v2.7-R24
+```
+
+The signed heavy-element column only filters comparisons. Whole graphs must
+match in both directions after the recorded H and formal charge edits; both
+equations must balance independently. A changed InChIKey prefix alone neither
+proves nor disproves a conjugate. Matched polymer pairs require the same
+verified length on opposite sides. A KEGG class member requires a reciprocal
+hierarchy, a current catalytic clause and a verified chemical operation.
+Partial steps and entries in the other-activity list do not inherit the
+overall EC.
+
+- `clause_kegg.csv`: 95 source equations, including partial and absent ECs.
+  Both KEGG child checks and their chemical proofs are in this table.
+  `clause_trial.csv` records 95 primary clause comparisons and the supported
+  KEGG child. `ionic_scope.csv` covers all
+  160 children. Earlier class evidence is retained independently.
+- `clause_grant.csv`: 16 new pairs. Seven have an existing equivalent ion;
+  eight verified repeat members and one KEGG class member are newly
+  retrievable. The 16 labels change neither GPR nor reaction bounds.
+- `find_source_annotations("KEGG", "R00139")["clause_reviews"]` on the R24
+  master shows the source decision separately from a synonym claim.
+  Pair the master with its own `ec.sqlite`. These are retrieval results,
+  not EZ predictions.
+
 ## R23: primary molecule evidence
 
 Recheck the 128 R22 equations whose only remaining barrier was the original

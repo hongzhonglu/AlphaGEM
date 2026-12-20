@@ -236,7 +236,7 @@ def _equivalence(a, b):
         or direct._guanidinium(y["graph"], x["graph"]))
 
 
-def _resolve(results, all_rows, previous, sides):
+def _resolve(results, all_rows, previous, sides, *, column_index=None, equivalent=_equivalence):
     """Choose a representative only among same-EC, independently usable columns."""
     groups = defaultdict(list)
     for key, (decision, _) in results.items():
@@ -251,11 +251,12 @@ def _resolve(results, all_rows, previous, sides):
         key, = keys
         _, info = results[key]
         target = all_rows[rid]
-        idx = _index((t["graph"], t["q"]) for t in target["terms"])
+        idx = (column_index(target["terms"]) if column_index else
+               _index((t["graph"], t["q"]) for t in target["terms"]))
         existing = previous.get((ec, idx), set())
         matched = {}
         for other in sorted(existing | current[ec, idx]):
-            proof = _equivalence(all_rows[other], target)
+            proof = equivalent(all_rows[other], target)
             if proof:
                 matched[other] = dict(proof=proof, terms=all_rows[other]["terms"],
                                       cohort="r20" if other in existing else "same_batch")
