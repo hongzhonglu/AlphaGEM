@@ -1,5 +1,31 @@
 # AGD: closed R-derived annotations
 
+## R26: document alternatives on existing EC links
+
+```sh
+conda run --no-capture-output -n AlphaGEM python -m src.agd_alternative_resolution \
+    --resource-root . --output /path/to/new/AGD-v2.7-R26
+```
+
+Use the R25 snapshot and the pinned `sabio/`, `literature/` and
+`non-sabio/` receipts in `outputs/agd-global-forms-20261221/`. Select the
+21 equations with unconfirmed specific scope (25 EC links). An alternative
+requires a current direct link, an independently balanced whole column
+with reversible ion edits, an explicit chemical relation, a matching
+positive publication statement, and available materials on the current
+signed sides. An alias, an abstract keyword, a main reaction or a shared
+citation alone is insufficient. The statement inventory is curated; the
+software replays its evidence and does not claim general text extraction.
+
+Inspect `alternative_review.csv`, `annotation_decision(id)` or
+`find_source_annotations("SABIO-RK", accession)`. Only the two fully
+documented pairs enter preparation. For 11533 the independently recorded
+protonated amine, not the unmodified SABIO form, closes the equation;
+the EC comes from the MEDLINE index. For 8131 the EC is explicit in the
+publication and the substrate is an analogue. Neither approval applies
+to all class members. The original source identity, chemistry, bounds,
+gene rules and EC labels are unchanged.
+
 ## R25: source-indexed structural instances and linkage corrections
 
 Use the pinned R24 snapshot and upstream files, and the structural, name
