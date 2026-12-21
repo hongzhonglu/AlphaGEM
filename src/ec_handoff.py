@@ -149,44 +149,58 @@ def prepare_archive(work, db, reference, output, *, index_sha256, resource_root=
     return report
 
 
+def add_input_arguments(parser, *, allow_prepared=False):
+    source = parser.add_mutually_exclusive_group(required=True)
+    if allow_prepared:
+        source.add_argument("--prepared-dir", type=Path, help="Reuse a verified R36 EC handoff")
+    source.add_argument("--work-dir", type=Path, help="Existing three-tool + embedding archive")
+    source.add_argument("--fasta", type=Path, help="Run direct annotation on all submitted proteins")
+    parser.add_argument("--resource-root", type=Path, default=ROOT)
+    parser.add_argument("--index", type=Path, required=not allow_prepared, help="Verified AGD EC coverage release")
+    parser.add_argument("--ec-reference", type=Path)
+    parser.add_argument("--exclude-self", action="store_true", help="Exclude identical PLMSearch hits")
+    parser.add_argument("--output-dir", type=Path, required=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--annotation-backend", choices=["agd"], required=True)
     parser.add_argument("--ez-stage", action="store_true", required=True)
     parser.add_argument("--prepare-only", action="store_true", required=True)
-    source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--work-dir", type=Path, help="Existing three-tool + embedding archive")
-    source.add_argument("--fasta", type=Path, help="Run direct annotation on all submitted proteins")
-    parser.add_argument("--resource-root", type=Path, default=ROOT)
-    parser.add_argument("--index", type=Path, required=True, help="Verified AGD EC coverage release")
-    parser.add_argument("--ec-reference", type=Path)
-    parser.add_argument("--exclude-self", action="store_true", help="Exclude identical PLMSearch hits")
-    parser.add_argument("--output-dir", type=Path, required=True)
+    add_input_arguments(parser)
     args = parser.parse_args(argv)
-    root, out = args.resource_root.resolve(), args.output_dir.absolute()
+    out = args.output_dir.absolute()
     if os.path.lexists(out):
         parser.error(f"Use a new output path: {out}")
-    from .agd_union_interface import open_handoff_index
-    from .ec_reference import ECReference
     try:
-        index_sha256 = file_digest(args.index)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        with open_handoff_index(args.index) as db, TemporaryDirectory(dir=out.parent) as tmp:
-            ref = ECReference(args.ec_reference or root / DEFAULT_REFERENCE)
-            work = args.work_dir
-            if args.fasta is not None:
-                from .ec_fasta import prepare_fasta
-                work = Path(tmp) / "target"
-                prepare_fasta(args.fasta.resolve(strict=True), work, root)
-            stage = Path(tmp) / "output"
-            result = prepare_archive(work, db, ref, stage, index_sha256=index_sha256,
-                                     resource_root=root, exclude_self=args.exclude_self)
-            if args.fasta is not None:
-                work.rename(stage / "target")
-            if file_digest(args.index) != index_sha256:
-                raise ValueError("EC index changed during request preparation")
-            stage.rename(out)
+        result = prepare(args, out)
     except (KeyError, OSError, ValueError, RuntimeError, sqlite3.DatabaseError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2))
     return 0
+
+
+def prepare(args, out):
+    """Publish a handoff, shared by preparation-only and NC650 inference."""
+    from .agd_union_interface import open_handoff_index
+    from .ec_reference import ECReference
+
+    root = args.resource_root.resolve()
+    index_sha256 = file_digest(args.index)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with open_handoff_index(args.index) as db, TemporaryDirectory(dir=out.parent) as tmp:
+        ref = ECReference(args.ec_reference or root / DEFAULT_REFERENCE)
+        work = args.work_dir
+        if args.fasta is not None:
+            from .ec_fasta import prepare_fasta
+            work = Path(tmp) / "target"
+            prepare_fasta(args.fasta.resolve(strict=True), work, root)
+        stage = Path(tmp) / "output"
+        result = prepare_archive(work, db, ref, stage, index_sha256=index_sha256,
+                                 resource_root=root, exclude_self=args.exclude_self)
+        if args.fasta is not None:
+            work.rename(stage / "target")
+        if file_digest(args.index) != index_sha256:
+            raise ValueError("EC index changed during request preparation")
+        stage.rename(out)
+    return result

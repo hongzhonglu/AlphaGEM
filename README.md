@@ -203,6 +203,11 @@ Usage:
     substrate SMILES without docking: the [150M baseline](docs/ezs-no-complex.md)
     and [NC650 with bidirectional residue–atom attention](docs/ezs-nc650.md).
     Both support FASTA input. Their scores are not AGD insertion evidence.
+    For the trained four-fold NC650 release use
+    [`--annotation-backend agd --ez-stage --ez-model nc650`](docs/ezs-nc650-stage.md).
+    It accepts `--fasta`, `--work-dir` or `--prepared-dir` and reports
+    protein–ligand evidence for R36. No docking or complex feature pack
+    is needed. Omitting `--ez-model` retains the original 3-D workflow.
     Both training commands also accept `--cohort cold-seven --fold N` for
     [unseen enzymes and substrates](docs/ezs-nc650-cold.md). NC650 uses the
     released AP-based schedule in this mode and prohibits checkpoint reuse.
