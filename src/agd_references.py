@@ -82,9 +82,8 @@ def _check_flux_projection(db):
         raise ValueError("Open AGD IDs do not resolve to their registered columns")
 
 
-def _validate_r36(master):
-    from .agd_union_interface import open_handoff_index
-
+def check_r36_companions(master):
+    """Check the app's registration, not the two hashes claimed by a local manifest."""
     if master.name != "alphagem_master.sqlite":
         raise ValueError("R36 requires alphagem_master.sqlite alongside ec.sqlite and summary.json")
     index = master.with_name("ec.sqlite")
@@ -92,12 +91,15 @@ def _validate_r36(master):
     for path, key in ((index, "ec"), (summary, "summary")):
         if path.is_symlink() or file_sha256(path) != _R36[key]:
             raise ValueError(f"Unregistered R36 companion: {path.name}")
+
+
+def _validate_r36(master):
+    from .agd_union_interface import open_handoff_index
+
+    check_r36_companions(master)
     try:
-        with open_handoff_index(index) as db:
-            meta = dict(db.execute("SELECT key,value FROM meta"))
-            if meta["agd_sha256"] != _R36["master"] or meta["release"] != _R36["release"]:
-                raise ValueError("AGD index and registered release disagree")
-            _check_flux_projection(db)
+        with open_handoff_index(master.with_name("ec.sqlite")):
+            pass  # Includes active index, open projection and alias validation.
     except sqlite3.DatabaseError as exc:
         raise ValueError("Cannot read registered R36 release") from exc
 

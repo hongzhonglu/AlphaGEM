@@ -400,13 +400,13 @@ def _write_batch(args, ref, hashes, draft, decisions, target_genes, staged, ez_r
     else:
         model = read_model(args.model)
     template = model if hashes.get("model") == ref.sha256 else read_sbml_model(str(ref.path))
-    if ez_report is not None:
-        # Inference can be long. Check the data behind the original digests
-        # again after reading the target, before allowing any writes.
+    if ez_report is not None or ref.ec_sha256:
+        # Scoring or native template preparation can be long. Recheck the bundle
+        # after reading the target and before allowing any writes.
         if (load_reference(args.resource_root, ref.db_path, ref.name) != ref
-                or _digest(args.target_fasta) != hashes["target_fasta"]
+                or (args.target_fasta and _digest(args.target_fasta) != hashes["target_fasta"])
                 or (args.model and _digest(args.model) != hashes["model"])):
-            raise ValueError("AGD model or target inputs changed during EZSpecificity scoring")
+            raise ValueError("AGD model or target inputs changed before writing")
     if args.migrate_legacy:
         from .agd_archive import load_archive, migrate_archive
         if (not draft or draft["reference_sha256"] != ref.sha256 or draft["db_sha256"] != ref.db_sha256
