@@ -199,6 +199,9 @@ Usage:
     and `--index` to a [resolved AGD write](docs/agd-insertion.md#check-new-assignments-with-ezspecificity)
     to require that evidence before inserting new reactions. The writer
     still requires independent GPR, site and interval evidence.
+    A separate [sequence and SMILES research model](docs/ezs-no-complex.md)
+    can train and score without docking. Its scores are not accepted as AGD
+    insertion evidence; within-EC discrimination is insufficient.
     See [AGD structure index and EZSpecificity](docs/agd-specificity.md)
     for direct and inherited EC lookup, the public inference check and
     archived target coverage diagnostic. The optional concrete reaction
