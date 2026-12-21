@@ -10,7 +10,7 @@ import torch
 
 from src import ezs650_cold as cold
 from src import ezs650_train as train
-from src.ezs650_eval import align, by_source
+from src.ezs650_eval import align, by_source, verify_checkpoint
 from src.ezs_nc_eval import evaluate
 
 
@@ -69,6 +69,17 @@ def test_canonical_cross_source_overlap_and_family_with_one_class(tmp_path, monk
         evaluate(tmp_path, run)
     with pytest.raises(ValueError, match="mismatched identities"):
         align(run / "test.csv", test)
+
+
+def test_rehashed_wrong_fold_is_not_a_valid_checkpoint(tmp_path):
+    path = tmp_path / "model.pt"
+    audit = dict(fold=2, sha256={"test": "abc"})
+    torch.save(dict(cohort=cold.COHORT, seed=17, fold=1, data_sha256=audit["sha256"],
+                    epoch=3, threshold=0.25, features={}), path)
+    report = dict(checkpoint_sha256=sha256(path.read_bytes()).hexdigest(), features={},
+                  seed=17, selected_epoch=3, threshold=0.25)
+    with pytest.raises(ValueError, match="fold mismatch"):
+        verify_checkpoint(path, report, audit)
 
 
 def test_invalid_and_conflicting_holdouts_still_shelter_each_endpoint():

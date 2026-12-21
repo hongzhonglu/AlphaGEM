@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import torch
 
 from .ezs650_cold import COHORT, ColdTables
 from .ezs_nc_eval import evaluate
@@ -43,6 +44,24 @@ def by_source(frame, cutoff):
     return result
 
 
+def verify_checkpoint(path, report, audit):
+    """Bind the actual weight file to the recorded split and operating point."""
+    if sha256(path.read_bytes()).hexdigest() != report["checkpoint_sha256"]:
+        raise ValueError(f"Wrong checkpoint: {path}")
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    expected = dict(cohort=COHORT, fold=audit["fold"], seed=report["seed"],
+                    data_sha256=audit["sha256"], epoch=report["selected_epoch"],
+                    threshold=report["threshold"])
+    if "variant" in report:
+        expected.update(variant=report["variant"], schema=tuple(report["features"]),
+                        parent_sha256=None, inference_precision="fp32")
+    else:
+        expected["features"] = report["features"]
+    for key, value in expected.items():
+        if key not in state or state[key] != value:
+            raise ValueError(f"Checkpoint {key} mismatch: {path}")
+
+
 def audit_fold(data, tables, run, fold):
     parts, expected = tables.prepare(fold)
     audit = json.loads((run / "data_audit.json").read_text())
@@ -50,8 +69,7 @@ def audit_fold(data, tables, run, fold):
     if (audit != expected or report["cohort"] != COHORT or report["fold"] != fold
             or report.get("parent_sha256") is not None):
         raise ValueError(f"Wrong cold split or training provenance: {run}")
-    if sha256((run / "model.pt").read_bytes()).hexdigest() != report["checkpoint_sha256"]:
-        raise ValueError(f"Wrong checkpoint: {run}")
+    verify_checkpoint(run / "model.pt", report, audit)
     best = max(report["history"], key=lambda record: record["val_ap"])
     if best["epoch"] != report["selected_epoch"]:
         raise ValueError(f"Not the validation AP maximum: {run}")
