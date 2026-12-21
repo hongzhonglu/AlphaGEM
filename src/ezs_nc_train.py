@@ -15,6 +15,7 @@ from torch.nn import functional as F
 
 from .ezs_nc_data import prepare
 from .ezs_nc_esibank import COHORTS, prepare_esibank
+from .ezs650_cold import COHORT as COLD, ColdTables
 from .ezs_nc_model import Inputs, NCModel, load_model, metadata, scores
 
 
@@ -85,6 +86,8 @@ def run(args):
     args.out.mkdir(parents=True, exist_ok=False)
     if args.cohort == "brenda-cold":
         splits, audit = prepare(args.data, args.fold)
+    elif args.cohort == COLD:
+        splits, audit = ColdTables(args.data).prepare(args.fold)
     else:
         splits, audit = prepare_esibank(args.data, args.cohort, args.fold)
     _write_json(args.out / "data_audit.json", audit)
@@ -128,7 +131,7 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", required=True, type=Path)
-    parser.add_argument("--cohort", choices=("brenda-cold", *COHORTS), default="brenda-cold")
+    parser.add_argument("--cohort", choices=("brenda-cold", COLD, *COHORTS), default="brenda-cold")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--fold", type=int, default=0)

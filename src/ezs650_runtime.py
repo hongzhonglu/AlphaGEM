@@ -13,8 +13,8 @@ from .ezs650_model import ResidueAtom
 SCHEMA = ("alphagem-nc650-v1", protein.ENCODER, protein.CHECKSUM, ligand.SCHEMA)
 
 
-def _pack(items, lengths, width):
-    table = torch.empty((sum(lengths), width), dtype=torch.float16)
+def _pack(items, lengths, width, device="cpu"):
+    table = torch.empty((sum(lengths), width), dtype=torch.float16, device=device)
     offset = 0
     for item, n in zip(items, lengths):
         if item.shape != (n, width) or n < 1:
@@ -37,7 +37,7 @@ def _expand(table, start, lengths, maximum):
 class PairBank:
     """Keep molecule features and one contiguous slab of proteins on the device."""
 
-    def __init__(self, frame, device, cache, resources, slab_tokens=350000):
+    def __init__(self, frame, device, cache, resources, slab_tokens=350000, *, resident=False):
         self.device = torch.device(device)
         cache = Path(cache)
         if slab_tokens < 1 or frame.empty or frame[["sequence", "smiles"]].isnull().any().any():
@@ -54,11 +54,15 @@ class PairBank:
             torch.cuda.empty_cache()
         self.plen = np.array(list(map(len, seqs)), dtype=np.int64)
         self.pstart = self.plen.cumsum() - self.plen
-        self.proteins = _pack((protein.read(cache, s) for s in seqs), self.plen, protein.WIDTH)
+        # On large GPUs populate the same token table directly on the device.
+        # Keep slab boundaries so the training sampler is unaffected.
+        self.proteins = _pack((protein.read(cache, s) for s in seqs), self.plen, protein.WIDTH,
+                              device=self.device if resident else "cpu")
         features = [ligand.load_ligand(s, lig_dir) for s in smiles]
         self.alen = np.array([len(x[0]) for x in features], dtype=np.int64)
         self.astart = self.alen.cumsum() - self.alen
-        self.atoms = _pack((x[0] for x in features), self.alen, 2400).to(device)
+        self.atoms = _pack((x[0] for x in features), self.alen, 2400,
+                           device=self.device if resident else "cpu").to(device)
         self.pooled = torch.from_numpy(np.stack([x[1] for x in features])).to(device)
         self.morgan = torch.from_numpy(np.stack([x[2] for x in features])).float().to(device)
         self.pi, self.mi = pi, mi
@@ -110,7 +114,7 @@ class PairBank:
 
 
 @torch.no_grad()
-def predict(model, bank, indices, batch_size=128, *, mixed=False):
+def predict(model, bank, indices, batch_size=128, *, mixed=False, logits=False):
     model.eval()
     result = torch.full((bank.size,), float("nan"), device=bank.device)
     # BF16 attention can reorder close pairs when batch padding changes. Use
@@ -120,7 +124,8 @@ def predict(model, bank, indices, batch_size=128, *, mixed=False):
             if not mixed:
                 p, a, g, bits, pm, am = data
                 data = (p.float(), a.float(), g.float(), bits.float(), pm, am)
-            result[ids] = model(*data).sigmoid()
+            raw = model(*data)
+            result[ids] = raw if logits else raw.sigmoid()
     pred = result.cpu().numpy()[indices]
     if not np.isfinite(pred).all():
         raise ValueError("Missing or non-finite model scores")

@@ -203,6 +203,9 @@ Usage:
     substrate SMILES without docking: the [150M baseline](docs/ezs-no-complex.md)
     and [NC650 with bidirectional residue–atom attention](docs/ezs-nc650.md).
     Both support FASTA input. Their scores are not AGD insertion evidence.
+    Both training commands also accept `--cohort cold-seven --fold N` for
+    [unseen enzymes and substrates](docs/ezs-nc650-cold.md). NC650 uses the
+    released AP-based schedule in this mode and prohibits checkpoint reuse.
     See [AGD structure index and EZSpecificity](docs/agd-specificity.md)
     for direct and inherited EC lookup, the public inference check and
     archived target coverage diagnostic. The optional concrete reaction
