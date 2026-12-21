@@ -37,11 +37,18 @@ def concordance(pairs):
 def evaluate(data, run):
     audit = json.loads((run / "data_audit.json").read_text())
     fold = audit["fold"]
-    split_file = f"all_split/testing_datas_{fold}.csv"
+    cohort = audit.get("cohort", "brenda-cold")
+    prefix = "" if cohort == "brenda-cold" else "brenda/"
+    random_split = cohort.startswith("paper-")
+    scheme = "random_split" if random_split else "all_split"
+    data = data / prefix
+    split_file = f"{scheme}/testing_datas_{fold}.csv"
     for name in ("enzymes.csv", "reaction_smiles.csv", split_file):
-        if hashlib.sha256((data / name).read_bytes()).hexdigest() != audit["sha256"][name]:
+        if hashlib.sha256((data / name).read_bytes()).hexdigest() != audit["sha256"][prefix + name]:
             raise ValueError(f"Wrong evaluation data: {name}")
     raw = pd.read_csv(data / split_file)
+    if random_split:
+        raw = raw.loc[raw.structure_index >= 0]
     raw = raw[raw.ecnumber.str.fullmatch(r"\d+\.\d+\.\d+\.\d+", na=False) &
               raw.ecnumber.eq(raw.fake_ecnumber)].copy()
     enzymes = pd.read_csv(data / "enzymes.csv", keep_default_na=False, skip_blank_lines=False)
@@ -60,6 +67,8 @@ def evaluate(data, run):
     if (len(test) != audit["splits"]["test"]["rows"] or test.duplicated(key[:2]).any()
             or not test.nc_score.between(0, 1).all() or not test.label.isin([0, 1]).all()):
         raise ValueError("Invalid saved test predictions")
+    if random_split:
+        test = test.loc[test.family == "brenda"]
     selected = test.merge(unique, on=key, validate="1:1")
     return dict(fold=fold, matched_rows=len(selected), **concordance(selected))
 

@@ -1,4 +1,4 @@
-"""Train an independent two-input specificity classifier on ESIBank all_split."""
+"""Train an independent sequence and SMILES classifier on ESIBank."""
 
 import argparse
 import copy
@@ -14,6 +14,7 @@ import torch
 from torch.nn import functional as F
 
 from .ezs_nc_data import prepare
+from .ezs_nc_esibank import COHORTS, prepare_esibank
 from .ezs_nc_model import Inputs, NCModel, load_model, metadata, scores
 
 
@@ -82,7 +83,10 @@ def run(args):
     if args.epochs < 1 or args.batch_size < 1:
         raise ValueError("Expected positive epoch and batch counts")
     args.out.mkdir(parents=True, exist_ok=False)
-    splits, audit = prepare(args.data, args.fold)
+    if args.cohort == "brenda-cold":
+        splits, audit = prepare(args.data, args.fold)
+    else:
+        splits, audit = prepare_esibank(args.data, args.cohort, args.fold)
     _write_json(args.out / "data_audit.json", audit)
     print(audit["splits"], flush=True)
     if any(df.label.nunique() != 2 for df in splits.values()):
@@ -99,11 +103,12 @@ def run(args):
         torch.set_float32_matmul_precision("high")
     checkpoint, history = fit(inputs, rows["train"], rows["val"], train_y, val_y,
                               args.epochs, args.batch_size)
-    checkpoint.update(fold=args.fold, seed=args.seed, data_sha256=audit["sha256"])
+    checkpoint.update(fold=args.fold, seed=args.seed, data_sha256=audit["sha256"],
+                      cohort=args.cohort)
     path = args.out / "model.pt"
     torch.save(checkpoint, path)
     model, threshold = load_model(path, args.device)
-    report = dict(features=metadata(), seed=args.seed, fold=args.fold,
+    report = dict(features=metadata(), seed=args.seed, fold=args.fold, cohort=args.cohort,
                   batch_size=args.batch_size, max_epochs=args.epochs, history=history,
                   selected_epoch=checkpoint["epoch"], threshold=threshold,
                   checkpoint_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
@@ -123,6 +128,7 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", required=True, type=Path)
+    parser.add_argument("--cohort", choices=("brenda-cold", *COHORTS), default="brenda-cold")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--fold", type=int, default=0)

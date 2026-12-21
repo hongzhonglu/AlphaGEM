@@ -77,3 +77,54 @@ comparisons; giving each eligible group equal weight within a fold yielded
 0.433, 0.428, 0.475 and 0.483. The inputs, sampled negatives and retained
 rows differ from the published structure-based evaluation. These numbers
 are not a replication of the reported ablation or evidence of superiority.
+
+## Controlled ESIBank comparison
+
+Use `--cohort` to change the training population, keeping the network and
+validation rules fixed. The default `brenda-cold` uses the BRENDA directory
+described above. Other cohorts take its parent, laid out as follows:
+
+- `brenda/{enzymes.csv,reaction_smiles.csv,random_split/}`
+- `small_family/<name>/{enzymes.csv,substrates.csv,reactions.csv,random_split/}`,
+  where names are Duf, Esterase, Gt_acceptor, Nitrilase, Phosphatase,
+  Thiolase and halogenase. The six non-halogenase families and BRENDA
+  are from the ESIBank folder above. The halogenase example is in
+  [the authors' public archive](https://zenodo.org/records/17129896)
+  under `enzyme_specificity_public/data/small_family/halogenase`.
+
+Each random_split directory needs the training, val and testing CSV files
+for fold 0. For example, from the checkout root:
+
+```bash
+python -m src.ezs_nc_train --data data_available/ezspecificity/esibank-public \
+  --cohort paper-all --out working/nc-paper-all --device cuda --cache working/nc-cache
+python -m src.ezs_nc_eval --data data_available/ezspecificity/esibank-public \
+  --run working/nc-paper-all
+```
+
+The three `paper-*` controls use fold 0 of the public random split. Requiring
+a nonnegative structure index matches the counts of enzyme IDs, reaction IDs,
+positives and negatives in Supplementary Table S2 (323,783 rows). The index
+is only a population filter. It is never fed to the model or required in
+prediction. This does not establish which rows the authors actually loaded.
+Within a partition remove contradictory pairs and collapse exact duplicates.
+Reserve each key for its earliest partition (train, then validation, then test),
+including conflicting keys. Before restricting training sources, freeze the
+same pooled validation and test sets in all three arms. Thus every arm uses
+family labels for validation. The inputs to a new pair can have appeared
+individually in training. The EC ranking audit only uses BRENDA rows.
+
+| Gradient training sources | Cohort | Pooled test AUROC | 82-pair replay AUROC |
+|---|---|---:|---:|
+| BRENDA only | paper-brenda | 0.7991 | 0.4827 |
+| BRENDA and six families except halogenase | paper-six | 0.8756 | 0.5004 |
+| All eight | paper-all | 0.8864 | 0.7340 |
+
+For the separate double-cold control, set `--cohort cold-augmented --fold N`
+and provide the original `brenda/all_split` files for that fold. This adds
+only the seven families' random fold 0 training pool to the original BRENDA
+training fold, excluding any extra record with either held-out identity.
+It keeps the original BRENDA validation and test pairs unchanged. Across
+four folds, mean AUROC rose to 0.7243, AP was 0.2030, and within-sequence,
+within-EC concordance was 0.5128. The higher random-split performance is
+not evidence of reliable substrate selection for novel inputs.
