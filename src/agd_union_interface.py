@@ -868,6 +868,14 @@ def open_handoff_index(path):
                     any(summary["output_sha256"].get(p.name) != file_digest(p) for p in (path, master))):
                 raise ValueError("R6 EC index or master disagrees with published release")
             db.execute("ATTACH DATABASE ? AS agd", (_immutable(master),))
+            r36 = summary["release"] == _UNLABELLED
+            if r36 or db.execute("SELECT 1 FROM agd.sqlite_master WHERE name='unlabelled_route'").fetchone():
+                from .agd_references import _R36, check_r36_companions, _check_flux_projection
+
+                if not r36 or summary["output_sha256"][_MASTER] != _R36["master"]:
+                    raise ValueError("Unregistered R36 master or release")
+                check_r36_companions(master)
+                _check_flux_projection(db)
             _verify(db, summary["output_sha256"][_MASTER], summary["release"])
             db.execute("PRAGMA query_only=ON")
             yield db

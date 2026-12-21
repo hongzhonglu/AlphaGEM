@@ -113,6 +113,17 @@ def test_inconsistent_release_never_silently_falls_back(tmp_path, small_union, f
             pass
 
 
+def test_locally_republished_r36_cannot_bypass_registration(tmp_path, small_union):
+    _, index = small_union
+    manifest = tmp_path / "summary.json"
+    record = json.loads(manifest.read_text())
+    record["release"] = union._UNLABELLED
+    manifest.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="Unregistered R36 master"):
+        with union.open_handoff_index(index):
+            pass
+
+
 def test_plain_unverified_index_still_rejected(tmp_path):
     old = tmp_path / "ec.sqlite"
     with closing(sqlite3.connect(old)) as db:

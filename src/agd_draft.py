@@ -11,7 +11,7 @@ import cobra
 import pandas as pd
 
 from . import model_build1, model_build2
-from .agd_references import load_reference
+from .agd_references import load_reference, verify_search_bundle
 from .plmsearch_pipeline import file_sha256
 
 
@@ -53,6 +53,7 @@ def _verify_search(bundle, search, root):
         raise ValueError("Expected a completed PLM search for this target and AGD reference")
     if load_reference(root, bundle.db_path, bundle.name) != bundle:
         raise ValueError("AGD reference bundle changed")
+    verify_search_bundle(bundle, info)
     work = f"working/{name}"
     target = search / f"{name}.fasta"
     matrix = search / f"matrix_homolog{name}.xlsx"

@@ -2,12 +2,34 @@
 
 Use `python AlphaGEM.py --annotation-backend agd` or the equivalent
 `python -m src.agd_insertion` in the AlphaGEM environment. Both select
-AGD v2.7 and its native reference as one versioned pair. This incremental
+AGD v2.7 or R36 and its native reference as one versioned pair. This incremental
 step accepts either resolved decisions or a matching target archive. It
 does not rerun homology or solve a new gapfill problem. EZSpecificity is
 opt-in for new assignments only. The default CLI remains `legacy`.
 The AGD master is an external read-only resource. Never substitute an EC,
 a database cross-reference or a catalogue side label for a resolved assignment.
+
+## Use the R36 bundle
+
+Keep the published `alphagem_master.sqlite`, `ec.sqlite` and `summary.json`
+together, e.g. in `data_available/agd/AGD-v2.7-R36/`. Supply the master as
+`--annotation-db` for resolved writes and the index as `--index` for
+[EC preparation](ec-handoff.md). The writer checks the
+[registered hashes](../src/agd_r36_bundle.json), the paired annotation
+projection, the source SBML and all 36,518 open columns. Its audit records
+the release and both companion digests. A previous JSON export must match
+the same bundle; an older v2.7 export cannot be relabelled as R36.
+
+The 17 duplicate open IDs are not separate columns. A decision using one
+returns `noncanonical_flux_alias` and the representative ID. Resolve that
+column under its own evidence before submitting. Annotation-only records
+remain ineligible. R36 `--from-search` checks the five registered search
+bundles (reference FASTA, locus table, reference embedding, PLM weights and
+the archived default parameters) before accepting a completed archive.
+Native SBML checks alone do not require search assets.
+
+The original `--ez-stage` scorer below expects v2.7 and its old index.
+Do not substitute an R36 preparation request for scored evidence.
 
 ## Check new assignments with EZSpecificity
 

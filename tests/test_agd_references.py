@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import sqlite3
 
 import pytest
 
@@ -63,6 +64,57 @@ def test_unknown_reference_is_not_a_path(tmp_path, bundle):
     db, _, _ = bundle
     with pytest.raises(ValueError, match="Unknown AGD reference"):
         agd_references.load_reference(tmp_path, db, "models/yeast-GEM.xml")
+
+
+@pytest.mark.parametrize("altered", ["ec.sqlite", "summary.json"])
+def test_r36_rejects_mixed_companions_before_loading_index(tmp_path, bundle, monkeypatch, altered):
+    db, _, _ = bundle
+    pins = agd_references._R36
+    monkeypatch.setitem(pins, "master", hashlib.sha256(db.read_bytes()).hexdigest())
+    for filename, key in (("ec.sqlite", "ec"), ("summary.json", "summary")):
+        monkeypatch.setitem(pins, key, hashlib.sha256(b"correct").hexdigest())
+        (tmp_path / filename).write_bytes(b"unrelated" if filename == altered else b"correct")
+    with pytest.raises(ValueError, match="Unregistered R36 companion: " + altered):
+        agd_references.load_reference(tmp_path, db, "yeast")
+
+
+def test_flux_projection_checks_individual_rows_not_counts(monkeypatch):
+    monkeypatch.setitem(agd_references._R36, "open_columns", 2)
+    monkeypatch.setitem(agd_references._R36, "open_aliases", 1)
+    db = sqlite3.connect(":memory:")
+    db.executescript("""
+        ATTACH DATABASE ':memory:' AS agd;
+        CREATE TABLE agd.pool_matrix(id,partition,lower_bound,upper_bound,annotations);
+        INSERT INTO agd.pool_matrix VALUES ('A','metabolic',0,1,'{}'),('B','transport',0,1,'{}');
+        CREATE TABLE agd.replay_equation(id,partition,kind,flux_id);
+        INSERT INTO agd.replay_equation VALUES ('A','metabolic','open','A'),('B','transport','open','B'),
+                                              ('C','metabolic','closed',NULL);
+        CREATE TABLE agd.pool_alias(alias_id,representative_id);
+        INSERT INTO agd.pool_alias VALUES ('D','A');
+        CREATE TABLE agd.annotation_alias(old_id,equation_id);
+        INSERT INTO agd.annotation_alias VALUES ('A','A'),('B','B'),('D','A');
+        CREATE VIEW agd.retention_pool AS SELECT old_id AS id FROM annotation_alias;
+    """)
+    agd_references._check_flux_projection(db)
+    db.execute("UPDATE agd.annotation_alias SET equation_id='B' WHERE old_id='D'")
+    with pytest.raises(ValueError, match="registered columns"):
+        agd_references._check_flux_projection(db)
+    db.execute("UPDATE agd.replay_equation SET flux_id='C' WHERE id='C'")
+    with pytest.raises(ValueError, match="Non-open"):
+        agd_references._check_flux_projection(db)
+    db.close()
+
+
+def test_r36_rejects_rehashed_reference_from_a_different_search(bundle):
+    db, source, _ = bundle
+    pins = agd_references._R36
+    ref = agd_references.AGDReference("yeast", "yeast-GEM", source, "", db, "", pins["release"])
+    manifest = dict(parameters=pins["parameters"], input_sha256={
+        **pins["references"]["yeast"], "plmsearchtools/model/plmsearch.sav": pins["plm_model"]})
+    agd_references.verify_search_bundle(ref, manifest)
+    manifest["input_sha256"]["data_available/yeast.xlsx"] = "new digest"
+    with pytest.raises(ValueError, match="R36 search reference"):
+        agd_references.verify_search_bundle(ref, manifest)
 
 
 def test_export_keeps_target_identity_across_reuse(tmp_path, bundle):

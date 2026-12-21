@@ -1125,8 +1125,13 @@ class AGDReactionDatabase:
             return PreparedReaction("conflict", reason="reaction_is_for_annotation_only")
         if record["lower_bound"] == record["upper_bound"] == 0:
             return PreparedReaction("conflict", reason="closed_catalogue_reaction")
-        if self._has_table("retention") and self.retention_status(reaction_id)["decision"] != "open":
-            return PreparedReaction("conflict", reason="excluded_by_retention_audit")
+        if self._has_table("retention"):
+            retained = self.retention_status(reaction_id)
+            if retained["decision"] != "open":
+                return PreparedReaction("conflict", reason="excluded_by_retention_audit")
+            if self._has_table("unlabelled_route") and retained["matrix_id"] != reaction_id:
+                return PreparedReaction("conflict", reason="noncanonical_flux_alias",
+                                        existing_ids=(retained["matrix_id"],))
         roles = set(range(record["role_count"]))
         if set(role_to_site) != roles or any(not isinstance(site, str) for site in role_to_site.values()):
             return PreparedReaction("conflict", reason="model_sites_required_for_every_role")
