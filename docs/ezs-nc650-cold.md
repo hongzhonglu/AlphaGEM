@@ -47,6 +47,11 @@ python -m src.ezs650_train --data data_available/ezspecificity/esibank-public \
   --cohort cold-seven --variant enhanced --fold 0 --out working/cold/fold0 --device cuda
 ```
 
+On large GPUs, add `--resident` to build both token tables directly in
+device memory instead of staging the protein table on the CPU. It keeps
+the same sampler, slab boundaries, order and feature precision. This
+uses more GPU memory and less host RAM.
+
 Do not use `--init`. The enhanced cross-attention architecture is the same
 as the previous NC650 experiment. There is no initialization from supervised
 random-split weights. Only validation average precision selects the epoch.

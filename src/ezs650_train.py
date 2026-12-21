@@ -176,7 +176,7 @@ def run(args):
     if any(len(np.unique(y)) != 2 for y in labels.values()):
         raise ValueError("Need both classes in each split")
     frame = pd.concat([parts[k][["sequence", "smiles"]] for k in names], ignore_index=True)
-    bank = PairBank(frame, args.device, args.cache, args.resources)
+    bank = PairBank(frame, args.device, args.cache, args.resources, resident=args.resident)
     indices, start = {}, 0
     for name in names:
         indices[name] = np.arange(start, start + len(parts[name]))
@@ -184,6 +184,7 @@ def run(args):
     print("Ready:", len(bank.plen), "proteins;", len(bank.alen), "substrates", flush=True)
     for variant in variants:
         report = fit(variant, bank, indices, labels, args, audit)
+        report["resident"] = args.resident
         finalize(args.out / variant, report, bank, indices, parts)
         print(variant, "selected", report["selected_epoch"], report["test"], flush=True)
 
@@ -196,6 +197,8 @@ def main():
     parser.add_argument("--init", type=Path,
                         help="Refine a same-variant, same-split NC650 checkpoint with cosine decay and EMA")
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cpu")
+    parser.add_argument("--resident", action="store_true",
+                        help="Build the token tables directly on the training device to save host RAM")
     parser.add_argument("--cohort", choices=("paper-all", "cold-augmented", COLD), default="paper-all")
     parser.add_argument("--fold", type=int, default=0)
     parser.add_argument("--batch-size", type=int, default=128)
