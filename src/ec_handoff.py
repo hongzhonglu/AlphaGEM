@@ -95,6 +95,7 @@ def prepare_archive(work, db, reference, output, *, index_sha256, resource_root=
                     exclude_self=False):
     """Check all submissions, run only EC search + scoring, publish atomically."""
     from .agd_ec_coverage import normalize_ec_reason
+    from .agd_union_interface import _UNLABELLED
     from .function_prescore import prescore
 
     output, work = Path(output), Path(work).resolve()
@@ -121,8 +122,8 @@ def prepare_archive(work, db, reference, output, *, index_sha256, resource_root=
         scoring = {k: scores[k] for k in ("schema", "threshold", "weights", "clean_strict_threshold")}
         scoring.update({p: file_digest(result / p) for p in
                         ("function_scores.tsv", "protein_ec_evidence.tsv")})
-        inputs = dict(index_sha256=index_sha256, agd_sha256=dict(db.execute(
-            "SELECT key,value FROM meta"))["agd_sha256"],
+        meta = dict(db.execute("SELECT key,value FROM meta"))
+        inputs = dict(index_sha256=index_sha256, agd_sha256=meta["agd_sha256"],
             search_sha256=content_digest(plm), prescore_sha256=content_digest(scoring),
             mapping_sha256=file_digest(result / "ec_reaction_mapping.tsv"))
         request = dict(schema="agd-ec-handoff-v1", inputs=inputs,
@@ -140,6 +141,9 @@ def prepare_archive(work, db, reference, output, *, index_sha256, resource_root=
                       gene_reactions=len(rows), before_dedup=sum(len(r["ecs"]) for r in rows),
                       distinct_passed_ec=len({row["ec"] for row in passed}),
                       distinct_mapped_ec=len({ec for row in rows for ec in row["ecs"]}))
+        if meta.get("release") == _UNLABELLED:
+            from .agd_routes import write_routes
+            report["routes"] = write_routes(db, passed, targets, result)
         _write(result / "coverage_report.json", report)
         result.rename(output)
     return report

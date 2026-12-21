@@ -55,3 +55,35 @@ EC-free equation is present in that ledger.
   neither scored v1 pairs nor reaction/gene decisions and cannot be supplied
   to the model writer. Subsequent direction, substrate and ambiguity checks
   are still required before inference.
+
+## R36 route ledger
+
+Use the same preparation command with the R36 `ec.sqlite`, sibling
+`alphagem_master.sqlite` and `summary.json`. Three extra files are published
+atomically alongside the original strict request:
+
+- `route_sequences.json` maps each passing gene to its sequence, including
+  genes with no strict hit or no indexed equation at all.
+- `reaction_routes.tsv` keys each row by gene, EC, original `reaction_id`
+  and `member_id` within this run. The original `result` and `basis` are retained.
+  For a strict match the member is the original. For a non-strict origin,
+  one row per distinct **same-EC** strict child points back to the existing
+  strict match (`same_ec_child`); no additional request or vote is generated.
+  Without such a child the member is empty and the route records a complete
+  signed side (`one_side`), some individual ligands (`ligand_only`), or none
+  (`no_ligand`). Other results, including transport and conflicts, stay separate.
+  `flux_id` and `member_flux_id` report separate catalogue links; neither
+  authorizes insertion or transfer of a parent's bounds.
+- `reaction_materials.jsonl` records both sides of each distinct strict or
+  non-strict metabolic hit by original equation ID. It includes current
+  equation-specific ligand graphs, missing terms and exclusions. A child's
+  materials are in its own record. Neither a sign nor a complete side implies
+  that those compounds are substrates. R36 supplies no direction here.
+
+`coverage_report.json` includes file hashes and counts under `routes`.
+`by_gene_ec_origin` counts a multi-child origin once per gene and EC;
+`rows` counts all expanded rows. Strict retrieval metrics and the
+`ezs_request.json` contract are unchanged. The route ledger is not an inference
+request. For read-only inspection, pass a connection from
+`agd_union_interface.open_handoff_index` to `agd_routes.ReactionRoutes`
+and call `for_ec` with a normalized EC.
