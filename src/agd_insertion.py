@@ -221,7 +221,7 @@ def _verify_existing(path, ref, hashes):
         inputs = previous.get("input_sha256", {})
         if (previous.get("status") == "committed" and previous.get("model_sha256") == hashes["model"]
                 and previous.get("reference_model") == ref.namespace
-                and inputs.get("template") == ref.sha256 and inputs.get("db") == ref.db_sha256):
+                and all(inputs.get(k) == v for k, v in ref.input_hashes().items())):
             if "target_fasta" in inputs:
                 if hashes.get("target_fasta", inputs["target_fasta"]) != inputs["target_fasta"]:
                     raise ValueError("The previous model belongs to a different target FASTA")
@@ -331,7 +331,9 @@ def main(argv=None, *, as_backend=False):
     decisions = None
     try:
         ref = _bind_reference(args)
-        hashes = dict(db=ref.db_sha256, template=ref.sha256)
+        hashes = ref.input_hashes()
+        if args.ez_stage and ref.ec_sha256:
+            raise ValueError("R36 supports EC preparation and resolved writes, not legacy --ez-stage scoring")
         if args.decisions:
             raw = args.decisions.read_bytes()
             hashes["decisions"] = sha256(raw).hexdigest()
@@ -425,7 +427,7 @@ def _write_batch(args, ref, hashes, draft, decisions, target_genes, staged, ez_r
     if args.migrate_legacy and not any(r["status"] in {"migrated", "reuse"} for r in rows):
         failed = True
     status = "rejected" if failed else ("checked" if args.dry_run else "committed")
-    report = dict(status=status, input_sha256=hashes, reference_model=ref.namespace,
+    report = dict(status=status, input_sha256=hashes, agd_release=ref.release, reference_model=ref.namespace,
                   reference_name=ref.name, template_path=str(ref.path), rows=rows, draft=draft,
                   counts=dict(Counter(r["status"] for r in rows)))
     if ez_report is not None:

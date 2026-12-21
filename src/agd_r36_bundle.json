@@ -1,0 +1,44 @@
+{
+  "release": "AGD v2.7-R36",
+  "master": "3d7d736bf2258a5dc12efab9a72f2b0a98b1fc18256ad5edba4f2dc31cc76d2a",
+  "ec": "dc7cefc7276102d48bda3192785b81cb65bc012647df76e798f5706c7e185ef8",
+  "summary": "be44bb4acb7d872bad17c13076490104dc014ca02f9882dc224a1728a8fa4a85",
+  "open_columns": 36518,
+  "open_aliases": 17,
+  "plm_model": "a65ec7676a9e33bf4ecb6256ad42d2ee17e7ddc1ab93d799a93ad4b21b6aea3a",
+  "parameters": {
+    "threshold": 0.8,
+    "coverage": 0.5,
+    "identity": 20.0,
+    "bbh_coverage": 0.25,
+    "bbh_identity": 60.0,
+    "bbh_direction": "direct"
+  },
+  "references": {
+    "yeast": {
+      "data_available/yeast.fasta": "c69f6d0435d5f0ae23b0e72a2914b6c039f31c424988c21decb478b73fe8e36d",
+      "data_available/yeast.xlsx": "82bc4a7d0799977e8c8d1acf4a92c2e22e07d4fd189f6ee528bec5c3cc7a4af6",
+      "working/yeast_embedding.pkl": "63cad8dacb9164560bb6fa6e54148ab9f66924c541f6443b7d0e873114cf0956"
+    },
+    "human": {
+      "data_available/human.fasta": "38a5f705b8160d674547a4ab09dbfbcd13b7bc6fada51460b4a2d85e6c7408ac",
+      "data_available/human.xlsx": "c683f8765a1dc955ab91dbba3e9f108c7827a24ebee7c02cfe91d137bf664f92",
+      "working/human_embedding.pkl": "4d4d9b935671ede8a3e5e15e1d8d47d5e0557d617b8502337cd4ce5755be5685"
+    },
+    "ecoli": {
+      "data_available/ecoli.fasta": "991906fbf4b67d9256127a9a8a2a014c2c5a0ffee0a4027ba64961960bc2a60a",
+      "data_available/ecoli.xlsx": "4727023de2c5a46528305a42fc1f19111bc4106051b9caabecbcc7d8e7307197",
+      "working/ecoli_embedding.pkl": "0ec8a0a280c6ca9615821c4949df76bce2a23f10f65b81e957803a553b8e639e"
+    },
+    "strco": {
+      "data_available/strco.fasta": "ba1fbcef13226e4789e3fa3411d1e8b68a2c4201bfd2a3f3263f32bb552b11d1",
+      "data_available/strco.xlsx": "cf8b84f261b27ae9e8dcdd7cb41ca1b605d7903908b0fc98b9ecc0ef859c06e6",
+      "working/strco_embedding.pkl": "ad7d7dfaedc194bcf7c3d3985f5d7136971aab007645998e2fd981dfef40daf3"
+    },
+    "synechocystis": {
+      "data_available/synechocystis.fasta": "c4ce2751bc6de689d273f7ab6706d30198f89fe704520013435224b83beeedde",
+      "data_available/synechocystis.xlsx": "6e1d21fc4cc3fa54d2569d978af45d44037102fef77be9bed138d6078b04e8d2",
+      "working/synechocystis_embedding.pkl": "eafc13a94a85118c4220dd8a5e1d96d6c0f9e1c6d327f4bece2892dca85424c4"
+    }
+  }
+}

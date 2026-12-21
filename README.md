@@ -183,6 +183,10 @@ Usage:
   - **--annotation-backend**: `legacy` (default), `database` (experimental),
     or [`agd` (incremental)](docs/agd-insertion.md). Run
     `python AlphaGEM.py --annotation-backend agd --help` for its options.
+    Resolved writes accept the original AGD v2.7 master or the
+    [registered R36 bundle](docs/agd-insertion.md#use-the-r36-bundle).
+    R36 supports EC preparation; the older `--ez-stage` scorer requires
+    the original master and its own index.
     Use `--from-search` to reuse a completed search with the matched native
     SBML, or `--model` to reuse a verified draft. Use `--decisions` for
     resolved assignments or `--migrate-legacy` with `--legacy-sha256` to
