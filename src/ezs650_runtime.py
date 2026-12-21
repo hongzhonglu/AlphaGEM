@@ -110,7 +110,7 @@ class PairBank:
 
 
 @torch.no_grad()
-def predict(model, bank, indices, batch_size=128, *, mixed=False):
+def predict(model, bank, indices, batch_size=128, *, mixed=False, logits=False):
     model.eval()
     result = torch.full((bank.size,), float("nan"), device=bank.device)
     # BF16 attention can reorder close pairs when batch padding changes. Use
@@ -120,7 +120,8 @@ def predict(model, bank, indices, batch_size=128, *, mixed=False):
             if not mixed:
                 p, a, g, bits, pm, am = data
                 data = (p.float(), a.float(), g.float(), bits.float(), pm, am)
-            result[ids] = model(*data).sigmoid()
+            raw = model(*data)
+            result[ids] = raw if logits else raw.sigmoid()
     pred = result.cpu().numpy()[indices]
     if not np.isfinite(pred).all():
         raise ValueError("Missing or non-finite model scores")

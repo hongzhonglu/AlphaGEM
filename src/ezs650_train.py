@@ -18,6 +18,14 @@ from .ezs_nc_esibank import prepare_esibank
 from .ezs_nc_train import metrics, select_threshold
 from .ezs650_model import ResidueAtom, VARIANTS
 from .ezs650_runtime import SCHEMA, PairBank, load_model, predict
+from .ezs650_cold import COHORT as COLD, ColdTables
+
+
+def published_lr(opt, epoch):
+    """Zero-based warm-up, followed by the optimizer's AP-controlled learning rate."""
+    if epoch <= 8:
+        return 5e-6 + (3e-4 - 5e-6) * epoch / 8
+    return opt.param_groups[0]["lr"]
 
 
 def _write(path, value):
@@ -28,6 +36,9 @@ def _write(path, value):
 
 def fit(variant, bank, indices, labels, args, audit):
     init = getattr(args, "init", None)
+    cold = args.cohort == COLD
+    if cold and init is not None:
+        raise ValueError("Double-cold evaluation requires a fresh classifier")
     origin = dict(variant=variant, cohort=args.cohort, fold=args.fold,
                   data_sha256=audit["sha256"])
     rng = np.random.default_rng(args.seed)
@@ -46,13 +57,21 @@ def fit(variant, bank, indices, labels, args, audit):
     _write(directory / "data_audit.json", audit)
     cuda = bank.device.type == "cuda"
     opt = torch.optim.AdamW(model.parameters(), lr=3e-4, fused=cuda)
+    patience = 6 if init is not None else 4
+    schedule = "cosine-ema" if init is not None else "warmup"
+    if cold:
+        patience, schedule = 60, "released-plateau"
+        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            opt, mode="max", patience=10, factor=0.5, min_lr=5e-6)
     targets = torch.as_tensor(labels["train"], device=bank.device, dtype=torch.float32)
     path = directory / "model.pt"
     history, best = [], -1.0
     for epoch in range(1, args.epochs + 1):
         started = time.monotonic()
         # Warm up the attention head, leaving both pretrained encoders frozen.
-        if init is None:
+        if cold:
+            lr = published_lr(opt, epoch - 1)
+        elif init is None:
             lr = 6e-6 + (3e-4 - 6e-6) * min(1., epoch / 8)
         else:
             progress = (epoch - 1) / max(1, args.epochs - 1)
@@ -80,8 +99,11 @@ def fit(variant, bank, indices, labels, args, audit):
             count += len(ids)
         if count != len(targets) or not torch.isfinite(loss_sum):
             raise ValueError("Incomplete training pass or invalid loss")
-        val = predict(evaluated, bank, indices["val"], args.batch_size, mixed=True)
+        val = predict(evaluated, bank, indices["val"], args.batch_size,
+                      mixed=not cold, logits=cold)
         ap = float(average_precision_score(labels["val"], val))
+        if cold:
+            scheduler.step(ap)
         history.append(dict(epoch=epoch, lr=lr, loss=float(loss_sum / count), val_ap=ap,
                             val_auroc=float(roc_auc_score(labels["val"], val)),
                             seconds=round(time.monotonic() - started, 2)))
@@ -90,17 +112,18 @@ def fit(variant, bank, indices, labels, args, audit):
         if ap > best:
             best, selected = ap, epoch
             checkpoint = dict(schema=SCHEMA, seed=args.seed, epoch=epoch,
-                              threshold=select_threshold(labels["val"], val),
+                              threshold=select_threshold(labels["val"], torch.from_numpy(val).sigmoid().numpy()
+                                                         if cold else val),
                               state_dict={k: v.cpu() for k, v in evaluated.state_dict().items()},
                               parent_sha256=parent, **origin)
             torch.save(checkpoint, path.with_suffix(".tmp"))
             path.with_suffix(".tmp").replace(path)
-        elif epoch - selected >= (6 if init is not None else 4):
+        elif epoch - selected >= patience:
             break
     return dict(selected_epoch=selected, history=history, variant=variant, seed=args.seed,
                 features=list(SCHEMA), batch_size=args.batch_size, max_epochs=args.epochs,
                 cohort=args.cohort, fold=args.fold, torch=torch.__version__, device=args.device,
-                parent_sha256=parent, schedule="cosine-ema" if init is not None else "warmup",
+                parent_sha256=parent, schedule=schedule,
                 checkpoint_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
 
 
@@ -141,7 +164,12 @@ def run(args):
     for variant in variants:
         if (args.out / variant).exists():
             raise FileExistsError(args.out / variant)
-    parts, audit = prepare_esibank(args.data, args.cohort, args.fold)
+    if args.cohort == COLD:
+        if args.init is not None:
+            raise ValueError("Cannot initialize a double-cold fold with another checkpoint")
+        parts, audit = ColdTables(args.data).prepare(args.fold)
+    else:
+        parts, audit = prepare_esibank(args.data, args.cohort, args.fold)
     print(audit["splits"], flush=True)
     names = ("train", "val", "test")
     labels = {k: parts[k].label.to_numpy() for k in names}
@@ -168,12 +196,15 @@ def main():
     parser.add_argument("--init", type=Path,
                         help="Refine a same-variant, same-split NC650 checkpoint with cosine decay and EMA")
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cpu")
-    parser.add_argument("--cohort", choices=("paper-all", "cold-augmented"), default="paper-all")
+    parser.add_argument("--cohort", choices=("paper-all", "cold-augmented", COLD), default="paper-all")
     parser.add_argument("--fold", type=int, default=0)
     parser.add_argument("--batch-size", type=int, default=128)
-    parser.add_argument("--epochs", type=int, default=14)
+    parser.add_argument("--epochs", type=int, help="Default: 200 for cold-seven, 14 otherwise")
     parser.add_argument("--seed", type=int, default=3407)
-    run(parser.parse_args())
+    args = parser.parse_args()
+    if args.epochs is None:
+        args.epochs = 200 if args.cohort == COLD else 14
+    run(args)
 
 
 if __name__ == "__main__":
