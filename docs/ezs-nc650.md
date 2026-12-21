@@ -6,7 +6,8 @@ trained from scratch on top of frozen encoders, **not** a recovered copy
 of the authors' no-structure ablation or their 3-D classifier. There is no
 docking, complex graph, EC, reaction product or family label in the model.
 The scores are not proof of catalysis, reaction direction or a gene rule.
-They do not change the AlphaGEM CLI or add reactions to a model.
+Use the [R36 scoring stage](ezs-nc650-stage.md) to run the four cold-seven
+heads from the AlphaGEM CLI. They do not add reactions to a model.
 
 ## Resources
 
@@ -16,7 +17,8 @@ device supporting BF16 or omit `--device cuda` to use CPU. From the checkout:
 
 - Install [ESM-2 650M](https://dl.fbaipublicfiles.com/fair-esm/models/esm2_t33_650M_UR50D.pt)
   in `checkpoints/esm2_t33_650M_UR50D.pt` under `torch.hub.get_dir()`.
-  Contact predictions are unused.
+  Also install the companion [contact regression file](https://dl.fbaipublicfiles.com/fair-esm/regression/esm2_t33_650M_UR50D-contact-regression.pt)
+  alongside the weights: the fair-esm loader reads it even though contact predictions are unused.
 - Under `data_available/ezspecificity/zenodo-17981381/` place the original
   `src.zip` and `data/pretrain_model/grover_large.pt` from
   [the authors' archive](https://zenodo.org/records/17981381). Only the

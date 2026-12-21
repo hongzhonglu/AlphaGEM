@@ -1,5 +1,8 @@
 # AGD direct annotation with EZSpecificity
 
+This page describes the original 3-D model. See the [NC650 R36 stage](ezs-nc650-stage.md)
+for the four trained AlphaGEM heads without a complex or docking.
+
 This is an incremental stage for saved tool calls. It uses the [AGD v2.7
 structure index extended with EC evidence](agd-specificity.md#look-up-specific-reactions-by-ec).
 Run it alone for direct evidence, or [during an AGD write](agd-insertion.md#check-new-assignments-with-ezspecificity)
