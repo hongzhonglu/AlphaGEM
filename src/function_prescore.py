@@ -220,7 +220,7 @@ def _canonical(raw, normalize):
     return mapped, reason, "counted"
 
 
-def _record_votes(stage, files, targets, run, normalize, counts):
+def _record_votes(stage, files, targets, run, normalize, counts, refresh_index):
     # Cache only within this run: normalizers are bound to an individual release.
     canonical = lru_cache(maxsize=None)(lambda raw: _canonical(raw, normalize))
     votes = defaultdict(set)
@@ -257,6 +257,25 @@ def _record_votes(stage, files, targets, run, normalize, counts):
                 counts["evidence"]["counted"] += 1
                 writer.writerow((gene, "eggnog", "", ec, "ko_unique_current", "", "counted",
                                  SOURCE_WEIGHTS["eggnog"], ko, hits, 0))
+        if refresh_index is not None:
+            from .ec_refresh import refresh_calls
+
+            existing = defaultdict(set)
+            for (gene, ec), tools in votes.items():
+                if "deepec" in tools:
+                    existing[gene].add(ec)
+            seq = read_sequences(files["fasta"])
+            queries = {g: seq[g] for g in targets}
+            added = refresh_calls(queries, existing, refresh_index, stage)
+            for gene, ec in added:
+                if (gene not in targets or existing.get(gene) or "deepec" in votes[gene, ec]
+                        or canonical(ec) != (ec, "current", "counted")):
+                    raise ValueError(f"Invalid DeepEC supplemental assignment: {gene} {ec}")
+                votes[gene, ec].add("deepec")
+                counts["evidence"]["counted"] += 1
+                writer.writerow((gene, "deepec", "", ec, "alignment_consensus", "", "counted",
+                                 SOURCE_WEIGHTS["deepec"], "2026_04", "", 0))
+            counts["refreshed_gene_ec"] = len(added)
     return votes
 
 
@@ -287,7 +306,7 @@ def _write_scores(stage, votes):
 
 
 def prescore(work, plm_dir, output, *, targets, normalize=None, reference_sha256=None,
-             plm_threshold=0.9, allow_unbound=False, ko_index=None):
+             plm_threshold=0.9, allow_unbound=False, ko_index=None, refresh_index=None):
     """Return passed (gene_id, ec, sources, score) records and publish the audit atomically.
 
     Inputs use a shared, explicit target set, which may be a subset of a historical
@@ -321,6 +340,8 @@ def prescore(work, plm_dir, output, *, targets, normalize=None, reference_sha256
         if normalize is None:
             raise ValueError("KO supplementation requires AGD EC normalization")
         files.update(ko=Path(ko_index), egg_raw=work / f"test{name}.emapper.annotations")
+    if refresh_index is not None and (normalize is None or "manifest" not in files):
+        raise ValueError("EC refresh requires verified PLM inputs and AGD normalization")
 
     def hashes():
         return {key: file_digest(path) for key, path in files.items()}
@@ -334,7 +355,7 @@ def prescore(work, plm_dir, output, *, targets, normalize=None, reference_sha256
     with TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp) / "result"
         stage.mkdir()
-        votes = _record_votes(stage, files, targets, run, normalize, counts)
+        votes = _record_votes(stage, files, targets, run, normalize, counts, refresh_index)
         if inputs != hashes():
             raise ValueError("Tool inputs changed while collecting EC evidence")
         passing = _write_scores(stage, votes)
@@ -349,6 +370,7 @@ def prescore(work, plm_dir, output, *, targets, normalize=None, reference_sha256
             input_sha256=inputs, target_ids_sha256=content_digest(sorted(targets)),
             plm_binding="verified" if run else "unbound",
             ko_supplement="enabled" if "ko" in files else "no_targets" if not targets else "disabled",
+            refresh_enabled=refresh_index is not None,
             plm_release=run["release"] if run else None,
             reference_sha256=run["reference_sha256"] if run else None,
             plm_threshold=run["threshold"] if run else None,

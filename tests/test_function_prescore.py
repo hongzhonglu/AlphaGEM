@@ -102,7 +102,7 @@ def test_empty_worklist_is_distinct_from_missing_inputs(tmp_path):
         prescore(work, plm, tmp_path / "new", targets=set(), allow_unbound=True)
 
 
-def test_stale_search_cannot_bind_the_same_ids_to_other_sequences(tmp_path):
+def _bound_archive(tmp_path):
     from src.ec_specificity import content_digest, file_digest
 
     work, plm = _archive(tmp_path)
@@ -114,12 +114,41 @@ def test_stale_search_cannot_bind_the_same_ids_to_other_sequences(tmp_path):
                     files={p.name: file_digest(p) for p in plm.glob("*.tsv")},
                     counts=dict(targets=3, gene_ec=2, hit_rows=3))
     (plm / "plmsearch_ec_manifest.json").write_text(json.dumps(manifest))
+    return work, plm
+
+
+def test_refresh_only_fills_missing_deepec_and_cannot_vote_as_clean(tmp_path, monkeypatch):
+    work, plm = _bound_archive(tmp_path)
+
+    def align(queries, existing, index, stage):
+        assert queries == {"a": "MGA", "b": "MGT", "c": "MGP"}
+        assert set(existing) == {"a", "c"}
+        return [("b", "2.1.1.4")]
+
+    monkeypatch.setattr("src.ec_refresh.refresh_calls", align)
+    out = tmp_path / "out"
+    kwargs = dict(targets={"a", "b", "c"}, reference_sha256="f" * 64,
+                  normalize=lambda ec: (ec, "current"), refresh_index=tmp_path)
+    passed = prescore(work, plm, out, **kwargs)
+    assert [(x["gene_id"], x["ec"]) for x in passed] == [
+        ("a", "1.1.1.2"), ("b", "2.1.1.3"), ("c", "1.3.1.1"),
+    ]
+    row = next(x for x in _read(out / "function_scores.tsv")
+               if x["gene_id"] == "b" and x["ec"] == "2.1.1.4")
+    assert row["sources"] == "deepec;plmsearch" and float(row["score"]) == 0.3
+    monkeypatch.setattr("src.ec_refresh.refresh_calls", lambda *args: [("a", "1.1.1.1")])
+    with pytest.raises(ValueError, match="Invalid DeepEC supplemental"):
+        prescore(work, plm, tmp_path / "rejected", **kwargs)
+
+
+def test_stale_search_cannot_bind_the_same_ids_to_other_sequences(tmp_path):
+    work, plm = _bound_archive(tmp_path)
     prescore(work, plm, tmp_path / "bound", targets={"a", "b", "c"}, reference_sha256="f" * 64)
     with pytest.raises(ValueError, match="manifest"):
         prescore(work, plm, tmp_path / "other-db", targets={"a", "b", "c"}, reference_sha256="d" * 64)
     with pytest.raises(ValueError, match="manifest"):
         prescore(work, plm, tmp_path / "other-threshold", targets={"a", "b", "c"}, plm_threshold=0.8)
-    fasta.write_text(">a\nMGA\n>b\nMGA\n>c\nMGP\n")
+    (work / "test.fasta").write_text(">a\nMGA\n>b\nMGA\n>c\nMGP\n")
     with pytest.raises(ValueError, match="manifest"):
         prescore(work, plm, tmp_path / "stale", targets={"a", "b", "c"})
 

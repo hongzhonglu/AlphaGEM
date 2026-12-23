@@ -104,6 +104,7 @@ def prepare_archive(work, db, reference, output, *, index_sha256, resource_root=
     from .agd_ec_coverage import normalize_ec_reason
     from .agd_union_interface import _UNLABELLED
     from .eggnog_ko import KO_INDEX
+    from .ec_refresh import DEFAULT_INDEX
     from .function_prescore import prescore
 
     output, work = Path(output), Path(work).resolve()
@@ -120,7 +121,10 @@ def prepare_archive(work, db, reference, output, *, index_sha256, resource_root=
         has_raw = os.path.lexists(work / f"test{work.name}.emapper.annotations")
         ko_enabled = has_raw or (work / "ec_fasta_manifest.json").is_file()
         ko_index = Path(resource_root) / KO_INDEX if ko_enabled else None
+        meta = dict(db.execute("SELECT key,value FROM meta"))
+        refresh_index = Path(resource_root) / DEFAULT_INDEX if meta.get("release") == _UNLABELLED else None
         passed = prescore(work, search, result, targets=set(targets), ko_index=ko_index,
+                          refresh_index=refresh_index,
                           reference_sha256=reference.manifest["reference_sha256"],
                           plm_threshold=plm["threshold"], normalize=partial(normalize_ec_reason, db))
         if targets != _targets(work):
@@ -128,7 +132,6 @@ def prepare_archive(work, db, reference, output, *, index_sha256, resource_root=
         for file in search.iterdir():
             file.rename(result / file.name)
         scores = json.loads((result / "report.json").read_text())
-        meta = dict(db.execute("SELECT key,value FROM meta"))
         additions, activity = {}, {}
         if meta.get("release") == _UNLABELLED:
             from .agd_activity import INDEX, supplement
@@ -138,7 +141,8 @@ def prepare_archive(work, db, reference, output, *, index_sha256, resource_root=
         genes = sorted({row["gene_id"] for row in rows})
         # Hash the logical evidence, not Excel ZIP timestamps or temporary input paths.
         scoring = {k: scores[k] for k in ("schema", "threshold", "weights", "clean_strict_threshold")}
-        scoring.update({p: file_digest(result / p) for p in scores["outputs_sha256"] if p.endswith(".tsv")})
+        scoring.update({p: file_digest(result / p) for p in scores["outputs_sha256"]
+                        if p.endswith((".tsv", ".json"))})
         inputs = dict(index_sha256=index_sha256, agd_sha256=meta["agd_sha256"],
             search_sha256=content_digest(plm), prescore_sha256=content_digest(scoring),
             mapping_sha256=file_digest(result / "ec_reaction_mapping.tsv"))

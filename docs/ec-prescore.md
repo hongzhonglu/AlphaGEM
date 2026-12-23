@@ -63,6 +63,20 @@ stop publication. The search manifest is required; `allow_unbound=True` is
 only for tests with isolated tables and is never enabled by the production
 entry point. New FASTA archives are verified against their own manifest.
 
+## R36 preparation
+
+Install the KO table below, the [Swiss-Prot alignment index](ec-refresh.md)
+and the [activity index](agd-activity.md) before preparing a new FASTA.
+Existing prepared bundles are replayed with their recorded evidence.
+Only if a gene has no usable complete DeepEC call, a consensus among close
+alignments can fill its 0.2 slot. This cannot add a CLEAN vote or overwrite
+an existing DeepEC call. See `alignment_consensus` in the evidence table,
+`ec_refresh.tsv` for decisions and `ec_refresh.json` for parameters and hashes.
+PLMSearch and this fallback can share references. Their weights measure
+support under this rule, not independent probabilities. The 0.4 threshold
+is applied before any activity lookup. Activity evidence supplies equations,
+never EC votes.
+
 ## eggNOG KO supplement
 
 Install a local copy of the [KEGG KO→EC table](https://rest.kegg.jp/link/enzyme/ko)

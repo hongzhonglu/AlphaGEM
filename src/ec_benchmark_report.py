@@ -81,6 +81,9 @@ def _verify_inputs(folder, targets, exclude, info, manifest):
                ("function_scores.tsv", "protein_ec_evidence.tsv", "function_scores.xlsx")}
     if report.get("ko_supplement") == "enabled":
         outputs["eggnog_ko.tsv"] = file_digest(folder / "eggnog_ko.tsv")
+    if report.get("refresh_enabled"):
+        for name in ("ec_refresh.tsv", "ec_refresh.json"):
+            outputs[name] = file_digest(folder / name)
     search = {name: file_digest(folder / name) for name in
               ("plmsearch_ec.tsv", "plmsearch_ec_hits.tsv")}
     binding = dict(manifest=file_digest(folder / "plmsearch_ec_manifest.json"),
@@ -89,8 +92,10 @@ def _verify_inputs(folder, targets, exclude, info, manifest):
             or not binding.items() <= report["input_sha256"].items()):
         raise ValueError(f"Benchmark file digest mismatch: {folder}")
     scoring = {k: report[k] for k in ("schema", "threshold", "weights", "clean_strict_threshold")}
-    scoring.update({name: digest for name, digest in outputs.items() if name.endswith(".tsv")})
+    scoring.update({name: digest for name, digest in outputs.items() if name.endswith((".tsv", ".json"))})
     inputs = info["inputs"]
+    if "activity" in inputs and inputs["activity"]["evidence_sha256"] != file_digest(folder / "activity_evidence.tsv"):
+        raise ValueError("Benchmark activity evidence digest mismatch")
     if (inputs["mapping_sha256"] != file_digest(folder / "ec_reaction_mapping.tsv")
             or inputs["prescore_sha256"] != content_digest(scoring)
             or inputs["search_sha256"] != content_digest(manifest)):
