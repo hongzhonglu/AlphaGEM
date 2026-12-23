@@ -39,7 +39,7 @@ function only checks numeric EC format.
 | --- | --- | ---: |
 | CLEAN | `<name>_homoleft_maxsep.csv`, confidence strictly above 0.7 | 0.2 |
 | DeepEC | `<name>_deepec_result/DeepECv2_result.txt` | 0.2 |
-| eggNOG | `eggec2<name>.xlsx`, EC only, never the KEGG reaction column | 0.3 |
+| eggNOG | `eggec2<name>.xlsx`, backed by the raw KO if EC is absent; no KEGG reaction votes | 0.3 |
 | PLMSearch | `plmsearch_ec.tsv` checked against `plmsearch_ec_hits.tsv` | 0.1 |
 
 A source cannot vote twice via aliases, repeated calls or multiple reference
@@ -62,3 +62,40 @@ inconsistent per-reference counts or scores, and stale sequence fingerprints
 stop publication. The search manifest is required; `allow_unbound=True` is
 only for tests with isolated tables and is never enabled by the production
 entry point. New FASTA archives are verified against their own manifest.
+
+## eggNOG KO supplement
+
+Install a local copy of the [KEGG KO→EC table](https://rest.kegg.jp/link/enzyme/ko)
+from 2026-12-23, 10,157 links. The installer validates SHA-256
+`08d4b7b35fe76a8178d7d991ce77f7c51fb6063bc4ba6d684e1ab7cd15ca1894`.
+The online resource can change; a different snapshot requires a reviewed
+version update, not a silent replacement.
+
+```bash
+conda run -n AlphaGEM python -m src.eggnog_ko /path/to/ko_ec.tsv --resource-root .
+```
+
+The AGD EC handoff uses `data_available/ec_reference/ko_ec.tsv` under
+`--resource-root`. It reads the original `test<name>.emapper.annotations`
+on the same worklist as the workbook, including KO-only hits excluded from
+older workbooks. Fresh FASTA runs bind the raw table to their input manifest.
+A historical workbook without the raw file keeps its direct calls and reports
+`ko_supplement: legacy_no_raw` in `coverage_report.json`. Empty worklists
+report `no_targets`. With raw data, a missing or altered crosswalk, incomplete
+identity flags, or conflicting EC presence stops the handoff.
+
+Python callers can enable this via `prescore(..., ko_index=path, normalize=...)`
+with the AGD normalizer. One eggNOG vote is added only when all conditions hold:
+
+- The raw EC field is empty or `-`, and there is no workbook EC.
+- Exactly one KO maps to exactly one complete EC that is current in AGD.
+- PLMSearch found the same EC above 0.9 from a different accession,
+  sequence and model input. An identical hit alone cannot trigger recovery.
+
+The KO is not an extra tool. The ordinary 0.3 eggNOG and 0.1 PLMSearch
+weights reach 0.4 jointly; this is not independent experimental support.
+`eggnog_ko.tsv` records raw fields, options, qualifying hit counts and
+decisions for each target. Recovered `protein_ec_evidence.tsv` rows use
+`ko_unique_current`, a blank raw EC, the supporting KO as reference in
+the `release` field, and the non-self hit count. The report binds input
+and audit hashes, and the handoff includes the KO audit in its prescore digest.

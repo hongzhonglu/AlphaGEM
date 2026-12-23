@@ -96,6 +96,7 @@ def prepare_archive(work, db, reference, output, *, index_sha256, resource_root=
     """Check all submissions, run only EC search + scoring, publish atomically."""
     from .agd_ec_coverage import normalize_ec_reason
     from .agd_union_interface import _UNLABELLED
+    from .eggnog_ko import KO_INDEX
     from .function_prescore import prescore
 
     output, work = Path(output), Path(work).resolve()
@@ -108,7 +109,11 @@ def prepare_archive(work, db, reference, output, *, index_sha256, resource_root=
         plm = search_ec(work, reference, search, targets=targets,
                         resource_root=resource_root, exclude_self=exclude_self)
         result = Path(temp) / "result"
-        passed = prescore(work, search, result, targets=set(targets),
+        # Only legacy workbook-only archives may lack the raw mapper record.
+        has_raw = os.path.lexists(work / f"test{work.name}.emapper.annotations")
+        ko_enabled = has_raw or (work / "ec_fasta_manifest.json").is_file()
+        ko_index = Path(resource_root) / KO_INDEX if ko_enabled else None
+        passed = prescore(work, search, result, targets=set(targets), ko_index=ko_index,
                           reference_sha256=reference.manifest["reference_sha256"],
                           plm_threshold=plm["threshold"], normalize=partial(normalize_ec_reason, db))
         if targets != _targets(work):
@@ -120,8 +125,7 @@ def prepare_archive(work, db, reference, output, *, index_sha256, resource_root=
         genes = sorted({row["gene_id"] for row in rows})
         # Hash the logical evidence, not Excel ZIP timestamps or temporary input paths.
         scoring = {k: scores[k] for k in ("schema", "threshold", "weights", "clean_strict_threshold")}
-        scoring.update({p: file_digest(result / p) for p in
-                        ("function_scores.tsv", "protein_ec_evidence.tsv")})
+        scoring.update({p: file_digest(result / p) for p in scores["outputs_sha256"] if p.endswith(".tsv")})
         meta = dict(db.execute("SELECT key,value FROM meta"))
         inputs = dict(index_sha256=index_sha256, agd_sha256=meta["agd_sha256"],
             search_sha256=content_digest(plm), prescore_sha256=content_digest(scoring),
@@ -135,6 +139,7 @@ def prepare_archive(work, db, reference, output, *, index_sha256, resource_root=
         report = dict(schema="agd-ec-coverage-report-v1",
                       status="prepared" if rows else "nothing_to_score", inference_run=False,
                       scores=scores["counts"], threshold=scores["threshold"], search=plm["counts"],
+                      ko_supplement=scores["ko_supplement"] if ko_enabled or not targets else "legacy_no_raw",
                       request_sha256=request["request_sha256"], inputs=inputs,
                       mapped_gene_ec=mapped, unmapped_gene_ec=missing,
                       distinct_mapped_genes=len(genes), distinct_reactions=len(equations),
