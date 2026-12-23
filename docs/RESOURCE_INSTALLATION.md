@@ -69,6 +69,31 @@ is a tool-specific inference input, with no equivalent pinned downloader in the
 bundled tool. CLEAN weights, calibration data and the project-curated Rhea
 embeddings are also retained.
 
+## DeepEC runtime
+
+Both the full FASTA and the non-homolog worklist use the active AlphaGEM
+Python, CPU PyTorch, Transformers 4.46.3 and DIAMOND 2.1.10. Install PyTorch
+as described in the README. No second Conda environment or tokenizer download
+is needed. A standalone invocation from this checkout is:
+
+```bash
+conda run -n AlphaGEM python -c 'from src.deepec_runtime import run_deepec; run_deepec("input.fasta", "working/deep", "tools/DeepProZyme")'
+```
+
+`src/deepec_runtime.py` verifies the checkpoint and vocabulary before loading
+the serialized PyTorch 1.7 model. It reconstructs the BERT encoder using
+strict weight loading and retains the old positional argument order, attention
+bias, pooling, classifier, EC thresholds, 1000-token input window and fallback
+criteria. The Transformers and DIAMOND versions differ from the historical
+installation, so raw neural scores and the unfiltered alignment list may
+differ slightly. Compare the final EC assignments on the same FASTA:
+
+```bash
+# fixture contains input.fasta and the corresponding original DeepECv2_result.txt.
+ALPHAGEM_DEEPEC_PARITY=/path/to/fixture ALPHAGEM_RESOURCE_ROOT=/path/to/AlphaGEM \
+    conda run -n AlphaGEM python -m pytest -q tests/test_deepec_runtime.py
+```
+
 ## Setup and indexes
 
 ```bash

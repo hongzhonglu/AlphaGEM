@@ -167,20 +167,14 @@ def test_changed_tool_result_is_not_reused_from_a_fasta_archive(tmp_path):
         prescore(work, plm, tmp_path / "invalid", targets={"a", "b", "c"}, allow_unbound=True)
 
 
-def test_failed_diamond_call_stops_deepec_child(tmp_path):
+def test_failed_diamond_call_stops_deepec_child(tmp_path, monkeypatch):
     import subprocess
-    import sys
-    from src import ec_fasta
+    from src.deepec_runtime import _diamond
 
-    package = tmp_path / "deepec"
-    package.mkdir()
-    (package / "__init__.py").touch()
-    (package / "homology.py").write_text(
-        "import subprocess, sys\n"
-        "def run_blastp():\n"
-        "    subprocess.call([sys.executable, '-c', 'raise SystemExit(19)'])\n"
-    )
-    (tmp_path / "run_deepectransformer.py").write_text("from deepec.homology import run_blastp\nrun_blastp()\n")
-    result = subprocess.run([sys.executable, "-B", ec_fasta.__file__, "deepec", str(tmp_path)],
-                            cwd=tmp_path, capture_output=True, text=True)
-    assert result.returncode != 0 and "exit status 19" in result.stderr
+    diamond = tmp_path / "diamond"
+    diamond.write_text("#!/bin/sh\nexit 19\n")
+    diamond.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(subprocess.CalledProcessError) as exc:
+        _diamond(tmp_path, tmp_path)
+    assert exc.value.returncode == 19
