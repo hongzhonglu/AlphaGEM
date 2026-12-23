@@ -23,22 +23,20 @@ Downloadable eggNOG databases are excluded from the archive and prepared using
 the bundled tool's own methods. The existing Rhea annotation rules and reaction
 pool remain in use.
 
-## Prepare envrionment: #
-It need to create two enviroment as DeepECtransformer uses the old version of pytorch.
+## Prepare the environment #
+DeepEC and the other annotation tools run in one AlphaGEM environment.
+The [DeepEC adapter](docs/RESOURCE_INSTALLATION.md#deepec-runtime) uses
+the existing trained checkpoint and tokenizer from the resource bundle.
 
 * __1.create environment for AlphaGEM:__
 
       conda env create -f AlphaGEM.yml
 
-* __2.create enviroment for deepectransformer:__
-  
-      conda env create -f deepecenvironment.yml
-  
-* __3.activate AlphaGEM environment:__
+* __2.activate AlphaGEM environment:__
   
       conda activate AlphaGEM
   
-* __4.install PyTorch/CUDA/cuDNN:__
+* __3.install PyTorch/CUDA/cuDNN:__
  
    Please install a compatible combination of `PyTorch`, `CUDA`, and `cuDNN` for your system yourself. (Recommended `PyTorch` version: >= 2.4.0)
   
@@ -46,15 +44,15 @@ It need to create two enviroment as DeepECtransformer uses the old version of py
   
    >Tested platform for this project: `PyTorch 2.9.0` + `CUDA 13.0` on `Nvidia GeForce RTX 5080` and `RTX 5070ti`.
 
-* __5.install ESM (provides `esm` package used by embeddings):__
+* __4.install ESM (provides `esm` package used by embeddings):__
 
       pip install fair-esm==2.0.0
 
-* __6.prepare the source data:__
+* __5.prepare the source data:__
   
       python setup.py install
 
-* __7.Select and license an optimizer (Gurobi or COPT):__
+* __6.Select and license an optimizer (Gurobi or COPT):__
 
   Choose either Gurobi or COPT and configure a valid license for your chosen
   optimizer. Both are supported through COBRApy/optlang.

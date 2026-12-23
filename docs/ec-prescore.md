@@ -15,7 +15,7 @@ file twice (`<name>.fasta` and `<name>_homoleft.fasta`) to declare this worklist
 For archives from ordinary homolog transfer, use the existing reduced worklist.
 
 The fresh route requires the AlphaGEM environment, ESM1b, the installed CLEAN
-application, DeepProZyme in the `deepectransformer` environment, DIAMOND, and
+application, [DeepProZyme](RESOURCE_INSTALLATION.md#deepec-runtime), DIAMOND, and
 eggNOG-mapper with the full `eggnog_proteins.dmnd` and annotation databases.
 The bundled tools are run in separate temporary directories. CLEAN uses the
 same ESM1b layer 33 mean as the PLM query cache up to 1022 residues; beyond
