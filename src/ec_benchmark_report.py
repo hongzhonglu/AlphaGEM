@@ -79,6 +79,8 @@ def _verify_inputs(folder, targets, exclude, info, manifest):
     report = _read(folder / "report.json")
     outputs = {name: file_digest(folder / name) for name in
                ("function_scores.tsv", "protein_ec_evidence.tsv", "function_scores.xlsx")}
+    if report.get("ko_supplement") == "enabled":
+        outputs["eggnog_ko.tsv"] = file_digest(folder / "eggnog_ko.tsv")
     search = {name: file_digest(folder / name) for name in
               ("plmsearch_ec.tsv", "plmsearch_ec_hits.tsv")}
     binding = dict(manifest=file_digest(folder / "plmsearch_ec_manifest.json"),
