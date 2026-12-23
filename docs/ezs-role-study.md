@@ -12,6 +12,7 @@ conda run -n AlphaGEM python -m scripts.ezs_role_replay \
     --master data_available/agd/AGD-v2.7-R36/alphagem_master.sqlite \
     --device cuda --out "$study/run"
 conda run -n AlphaGEM python -m scripts.ezs_role_compare \
+    --index data_available/agd/AGD-v2.7-R36/ec.sqlite \
     --run "$study/run" --prior "$prior_archives" \
     --references "$evaluation/evidence_stages.tsv" \
     --legacy "$evaluation/legacy_lookup.csv" --out "$study/results"
@@ -39,7 +40,12 @@ size / number of equations containing the molecule). Contrast averages after rem
 ubiquitous inputs; if any member becomes empty, the whole group uses all-mean.
 Tie-only orders by rescue, then by the restored-only mean if every tied member has one.
 
-Coverage includes all original score targets. Rank within open, strictly retrieved
+Apply the [R36 leaf rule](ezs650-research.md#what-qualifies-as-a-leaf)
+to candidates, legacy and reference labels before building the evaluation
+pool, sequence background and rankings. Unmapped labels are counted separately.
+Supply Rhea master IDs in `master_id` (reference) and `master` (legacy)
+to distinguish unmapped generic sources. See `audit.json` for exclusion counts.
+Rank within open, strictly retrieved
 candidates of the same archive, protein and exact EC set. Fixed means original scored
 candidates; expanded includes restored candidates; only_new is the restored subset.
 Cited panels remove other known links. Other-protein panels require another distinct
@@ -49,3 +55,19 @@ The primary comparison is fixed vs its own before_mean or before_side (vs_matche
 otherwise rescue. For other_mean and other_side, vs_matched compares to target
 sequence scores. Intervals resample EC sets 10,000 times. No multiple-test correction
 or model refitting; do not choose a production threshold from these data.
+
+For coverage on existing **automatic** research archives (not explicit replay):
+
+```bash
+conda run -n AlphaGEM python -m scripts.ezs_leaf_evaluate \
+    --index data_available/agd/AGD-v2.7-R36/ec.sqlite \
+    --candidates all_archives.csv --legacy legacy_coverage.csv \
+    --references references.csv --out working/leaf-coverage
+```
+
+All three CSVs use `archive,gene,reaction` with R36 equation IDs. Supply all
+pre-filter candidate rows (one per key). Labels can include `master` and
+must include `experimental_pmids` for references. Optional `--gaps` takes
+a cited subset with absent EC links. Output includes filtered CSVs,
+`excluded.csv` and `metrics.json`. Coverage counts unique mapped keys.
+An overlap measures retrieval, not precision or proof of catalysis.

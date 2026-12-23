@@ -10,6 +10,7 @@ from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
 from .agd_ez_index import _composition, _molecule
 from .agd_expand_sides import _currency
+from .agd_leaf import load_leaf_policy
 from .agd_routes import _FIELDS, _SIDES, _read_sides
 from .agd_union_interface import _UNLABELLED, open_handoff_index
 from .ec_handoff import _write
@@ -135,7 +136,8 @@ def _catalogue(index, wanted, prepared, audit):
         forms = {code: canonical_smiles(graph) for (graph, _, _), code in _currency(db).items()
                  if code not in _SKIP}
         designs = {rid: _drawings(pair, forms, graphs, db) for rid, pair in sides.items()}
-    return sides, designs, hashes
+        policy = load_leaf_policy(db)
+    return sides, designs, hashes, policy
 
 
 def _collect(routes, sequences, designs):
@@ -159,12 +161,13 @@ def score_research(directory, output, ensemble, cache, resources, index, explici
         raise ValueError("Select exactly one research source")
     routes, sequences, materials, audit = (_explicit(explicit) if explicit else read_inputs(directory))
     wanted = {r["reaction_id"] for r in routes if r["route"] in _ROUTES}
-    sides, designs, hashes = _catalogue(index, wanted, materials, audit)
+    sides, designs, hashes, policy = _catalogue(index, wanted, materials, audit)
     targets, proteins, batch, links = _collect(routes, sequences, designs)
     scores = batch.score(ensemble, cache, resources)
     means = {row[0]: row[-2] for row in scores}
     write_table(output / "nc650_pairs.tsv", PAIR_FIELDS, scores)
-    results, reactions, side_rows = {}, [], []
+    results, reactions, excluded, side_rows = {}, [], [], []
+    exclusions = Counter()
     counts = Counter()
     for (gene, rid), lookup in links.items():
         molecules, complete = designs[rid]
@@ -181,9 +184,15 @@ def score_research(directory, output, ensemble, cache, resources, index, explici
             result = "complete_side"
         results[gene, rid] = result
         counts[result] += 1
-        reactions.append((gene, rid, ecs, result, len(proteins[gene]), len(proteins[gene]) > WINDOW,
-                          len(complete), roles == {"currency"}, len(ids),
-                          sum(means[k] for k in ids) / len(ids) if ids else ""))
+        row = (gene, rid, ecs, result, len(proteins[gene]), len(proteins[gene]) > WINDOW,
+               len(complete), roles == {"currency"}, len(ids),
+               sum(means[k] for k in ids) / len(ids) if ids else "")
+        reason = policy.reason(rid)
+        if reason:
+            excluded.append((*row, reason))
+            exclusions[reason] += 1
+        else:
+            reactions.append(row)
         for sign in _SIDES:
             material = sides[rid][sign]
             detail = material["detail"]
@@ -192,9 +201,10 @@ def score_research(directory, output, ensemble, cache, resources, index, explici
             side_rows.append((gene, rid, ecs, sign, material["status"], sign in complete,
                               json.dumps(mapped, sort_keys=True), json.dumps(detail["missing"], sort_keys=True),
                               json.dumps(detail["excluded"], sort_keys=True)))
-    write_table(output / "nc650_reactions.tsv",
-           ("gene_id", "reaction_id", "ecs", "readout", "residues", "windowed", "usable_sides",
-            "currency_only", "n_pairs", "pair_mean"), reactions)
+    fields = ("gene_id", "reaction_id", "ecs", "readout", "residues", "windowed", "usable_sides",
+              "currency_only", "n_pairs", "pair_mean")
+    write_table(output / "nc650_reactions.tsv", fields, reactions)
+    write_table(output / "nc650_excluded.tsv", (*fields, "reason"), excluded)
     write_table(output / "nc650_sides.tsv",
            ("gene_id", "reaction_id", "ecs", "side", "original_status", "complete",
             "molecules", "missing", "currency"), side_rows)
@@ -205,11 +215,12 @@ def score_research(directory, output, ensemble, cache, resources, index, explici
             result = (results[row["gene_id"], row["reaction_id"]] if row["route"] in _ROUTES
                       else "excluded_" + row["route"])
             outcomes[result] += 1
-            yield [row[k] for k in _FIELDS] + [result]
+            reason = policy.reason(row["reaction_id"]) if row["route"] in _ROUTES else result
+            yield [row[k] for k in _FIELDS] + [result, reason]
 
-    write_table(output / "nc650_routes.tsv", (*_FIELDS, "nc650_result"), annotated())
+    write_table(output / "nc650_routes.tsv", (*_FIELDS, "nc650_result", "reaction_exclusion"), annotated())
     report = dict(
-        schema="alphagem-nc650-research-r36-v1",
+        schema="alphagem-nc650-research-r36-v2",
         source="explicit_replay" if explicit else "ec_handoff",
         status="nothing_to_score" if not targets else
                "incomplete" if counts["no_encodable_molecule"] else "scored",
@@ -217,6 +228,9 @@ def score_research(directory, output, ensemble, cache, resources, index, explici
         direction_inferred=False, model_write=False, unique_pairs=len(scores),
         window=WINDOW, max_stride=STRIDE, windowed_genes=sum(len(s) > WINDOW for s in proteins.values()),
         gene_reactions_examined=len(targets),
+        leaf_policy=policy.metadata, leaf_gene_reactions=len(reactions),
+        leaf_gene_reactions_scored=sum(row[-1] != "" for row in reactions),
+        excluded_gene_reactions=dict(exclusions),
         gene_reactions_scored=len(targets) - counts["no_encodable_molecule"],
         route_counts=dict(outcomes), readouts=dict(counts),
         sha256={path.name: file_digest(path) for path in output.glob("nc650_*.tsv")})

@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import pandas as pd
 
+from src.agd_leaf import read_leaf_policy
 from src.ec_specificity import content_digest, file_digest
 
 METHODS = ("rescue", "all_max", "all_mean", "side", "rarity", "contrast", "tie_only")
@@ -169,20 +170,33 @@ def summarize(df):
 
 def evaluate(args, dest):
     # These tables supply evaluation labels only, never generation or weighting.
+    policy = read_leaf_policy(args.index)
+    excluded = Counter()
     pool, known, old = set(), {}, set()
     for row in rows(args.references, "\t"):
+        reason = policy.reason(row["reaction_id"], row.get("master_id", ""))
+        if reason:
+            excluded["reference:" + reason] += 1
+            continue
         k = row["archive"], row["gene_id"]
         pool.add(k)
-        if row["reaction_id"]:
-            key = (*k, row["reaction_id"])
-            known[key] = known.get(key, False) or bool(row["experimental_pmids"])
+        key = (*k, policy.canonical(row["reaction_id"]))
+        known[key] = known.get(key, False) or bool(row["experimental_pmids"])
     for row in rows(args.legacy):
-        if row["equation"]:
-            old.add((row["archive"], row["gene"], row["equation"]))
+        reason = policy.reason(row["equation"], row.get("master", ""))
+        if reason:
+            excluded["legacy:" + reason] += 1
+            continue
+        old.add((row["archive"], row["gene"], policy.canonical(row["equation"])))
     outputs, groups, seen = [], defaultdict(list), set()
     # Other sequences for the exact same EC set and reaction, one vote per sequence.
     background = defaultdict(dict)
     for row, scores in edges(args.run, args.prior):
+        reason = policy.reason(row["reaction"])
+        if reason:
+            excluded["candidate:" + reason] += 1
+            continue
+        row["reaction"] = policy.canonical(row["reaction"])
         k = row["archive"], row["gene"], row["reaction"]
         if k in seen:
             raise ValueError("Repeated edge")
@@ -224,7 +238,8 @@ def evaluate(args, dest):
     result.to_csv(dest / "comparison.csv", index=False)
     meta = dict(references=file_digest(args.references), legacy=file_digest(args.legacy),
                 replay=file_digest(args.run / "manifest.json"), reference_edges=len(known),
-                reference_genes=len(pool), overlap=len(known.keys() & seen))
+                reference_genes=len(pool), overlap=len(known.keys() & seen),
+                leaf_policy=policy.metadata, excluded=dict(excluded))
     (dest / "audit.json").write_text(json.dumps(meta, indent=2))
     print(result[["panel", "method", "genes", "chance", "top", "win", "tie", "joint"]]
           .round(4).to_string(index=False))
@@ -232,6 +247,8 @@ def evaluate(args, dest):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--index", type=Path, default=Path(__file__).resolve().parents[1]
+                        / "data_available/agd/AGD-v2.7-R36/ec.sqlite")
     for arg in ("run", "prior", "references", "legacy", "out"):
         parser.add_argument("--" + arg, type=Path, required=True)
     args = parser.parse_args()

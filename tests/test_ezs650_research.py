@@ -1,5 +1,6 @@
 """Research evidence must retain origin and structural uncertainty."""
 import csv
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -61,8 +62,9 @@ def test_research_preserves_parent_and_deduplicates_by_input(tmp_path, monkeypat
     monkeypatch.setattr(research, "read_inputs", mock)
     def catalogue(index, wanted, prepared, audit):
         assert wanted == set(materials)
+        policy = SimpleNamespace(metadata={}, reason=lambda rid: "agd_parent" if rid == "parent" else "")
         return materials, {k: research._drawings(v, {}, {}, None)
-                           for k, v in materials.items()}, {}
+                           for k, v in materials.items()}, {}, policy
     monkeypatch.setattr(research, "_catalogue", catalogue)
 
     class Heads:
@@ -78,8 +80,12 @@ def test_research_preserves_parent_and_deduplicates_by_input(tmp_path, monkeypat
     assert report["route_counts"]["excluded_scope_conflict"] == 1
     with (tmp_path / "nc650_reactions.tsv").open() as stream:
         rows = {r["reaction_id"]: r for r in csv.DictReader(stream, delimiter="\t")}
-    assert rows["parent"]["readout"] == "partial_only"
-    assert float(rows["parent"]["pair_mean"]) == .25
+    assert set(rows) == {"child", "empty"}
+    assert report["leaf_gene_reactions"] == 2 and report["leaf_gene_reactions_scored"] == 1
+    with (tmp_path / "nc650_excluded.tsv").open() as stream:
+        parent, = csv.DictReader(stream, delimiter="\t")
+    assert parent["reaction_id"] == "parent" and parent["reason"] == "agd_parent"
+    assert parent["readout"] == "partial_only" and float(parent["pair_mean"]) == .25
     assert float(rows["child"]["pair_mean"]) == .50
     assert rows["empty"]["pair_mean"] == ""
     assert "blocked" not in rows
