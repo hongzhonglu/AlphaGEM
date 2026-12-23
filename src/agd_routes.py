@@ -60,11 +60,11 @@ def _fallback(pair):
 class ReactionRoutes:
     """Read R36 once per preparation from open_handoff_index(), optionally for selected ECs."""
 
-    def __init__(self, db, *, ecs=None):
+    def __init__(self, db, *, ecs=None, extra=()):
         if dict(db.execute("SELECT key,value FROM meta")).get("release") != _UNLABELLED:
             raise ValueError("Expected a paired R36 EC index")
         self._pairs = defaultdict(list)
-        wanted = set()
+        wanted = {rid for rid, _, result in extra if result in {"retrieved", "non_strict_structure"}}
         for ec, rid, basis, result in db.execute(
                 "SELECT ec,reaction_id,basis,result FROM annotation_pair ORDER BY ec,reaction_id"):
             if ecs is not None and ec not in ecs:
@@ -79,9 +79,9 @@ class ReactionRoutes:
         self._flux = dict(db.execute("SELECT id,flux_id FROM agd.replay_equation"))
         self.materials = _read_sides(db, wanted)
 
-    def for_ec(self, ec):
+    def for_ec(self, ec, extra=()):
         """One row per origin/member. Same-EC children point to existing strict rows."""
-        pairs = self._pairs.get(ec, ())
+        pairs = [*self._pairs.get(ec, ()), *extra]
         strict = {rid for rid, _, result in pairs if result == "retrieved"}
         rows = []
         for rid, basis, result in pairs:
@@ -103,7 +103,7 @@ class ReactionRoutes:
         return tuple(rows)
 
 
-def write_routes(db, passed, targets, directory):
+def write_routes(db, passed, targets, directory, *, additions=None):
     """Write only into the caller's staging directory. No inference or model decisions."""
     directory = Path(directory)
     calls = {}
@@ -113,7 +113,9 @@ def write_routes(db, passed, targets, directory):
             raise ValueError(f"Invalid or repeated passing call: {gene} {ec}")
         calls[gene, ec] = item
     genes = sorted({gene for gene, ec in calls})
-    routes = ReactionRoutes(db, ecs={ec for gene, ec in calls})
+    additions = additions or {}
+    routes = ReactionRoutes(db, ecs={ec for gene, ec in calls},
+                            extra=(p for items in additions.values() for p in items))
     table = directory / "reaction_routes.tsv"
     sequences = directory / "route_sequences.json"
     materials = directory / "reaction_materials.jsonl"
@@ -123,7 +125,7 @@ def write_routes(db, passed, targets, directory):
         writer = csv.DictWriter(out, fieldnames=_FIELDS, delimiter="\t", lineterminator="\n")
         writer.writeheader()
         for (gene, ec), item in sorted(calls.items()):
-            rows = routes.for_ec(ec) or [dict(ec=ec, result="no_specific_equation",
+            rows = routes.for_ec(ec, additions.get((gene, ec), ())) or [dict(ec=ec, result="no_specific_equation",
                                               route="no_specific_equation", reaction_id="",
                                               direction_source="none")]
             counts.update({row["reaction_id"]: row["route"] for row in rows}.values())
@@ -137,6 +139,9 @@ def write_routes(db, passed, targets, directory):
     with materials.open("x", encoding="utf-8") as out:
         for rid, sides in sorted(routes.materials.items()):
             out.write(json.dumps(dict(reaction_id=rid, sides=sides), sort_keys=True) + "\n")
+    files = [table, sequences, materials]
+    if additions:
+        files.append(directory / "activity_evidence.tsv")
     return dict(schema="agd-routes-v1", genes=len(genes), passed_gene_ec=len(calls),
                 rows=n, by_gene_ec_origin=dict(counts), materials=len(routes.materials),
-                sha256={p.name: file_digest(p) for p in (table, sequences, materials)})
+                sha256={p.name: file_digest(p) for p in files})

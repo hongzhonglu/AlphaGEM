@@ -103,6 +103,9 @@ def _check_routes(routes, sequences, materials, audit):
 def _check_request(directory, report, sequences, strict):
     request = _json((directory / "ezs_request.json").read_bytes())
     digest = request.pop("request_sha256")
+    activity = request["inputs"].get("activity")
+    if activity and activity["evidence_sha256"] != file_digest(directory / "activity_evidence.tsv"):
+        raise ValueError("R36 activity evidence digest mismatch")
     if (request["schema"] != "agd-ec-handoff-v1" or report["schema"] != "agd-ec-coverage-report-v1"
             or report["threshold"] != THRESHOLD or report["inputs"] != request["inputs"]
             or digest != report["request_sha256"] or digest != content_digest(request)
@@ -132,11 +135,12 @@ def read_inputs(directory: Path):
             audit = report["routes"]
         else:
             report, audit = None, _json(standalone.read_bytes())
-        if (audit["schema"] != "agd-routes-v1" or set(audit["sha256"]) != set(_FILES)
+        fields = set(audit["sha256"])
+        if (audit["schema"] != "agd-routes-v1" or fields not in (set(_FILES), {*_FILES, "activity_evidence.tsv"})
                 or (report is not None and standalone.exists() and audit != _json(standalone.read_bytes()))):
             raise ValueError("Missing or conflicting R36 route audit")
         data = {}
-        for name in _FILES:
+        for name in fields:
             raw = (directory / name).read_bytes()
             if sha256(raw).hexdigest() != audit["sha256"][name]:
                 raise ValueError(f"R36 digest mismatch: {name}")
@@ -148,6 +152,13 @@ def read_inputs(directory: Path):
             raise ValueError("Unexpected R36 route columns")
         routes = list(rows)
         strict = _check_routes(routes, sequences, materials, audit)
+        scoped = {(r["gene_id"], r["ec"], r["reaction_id"], r["basis"], r["result"])
+                  for r in routes if r["basis"].startswith(("sequence_match:", "reference_transfer:"))}
+        if scoped or "activity_evidence.tsv" in data:
+            entries = csv.DictReader(StringIO(data.get("activity_evidence.tsv", "")), delimiter="\t")
+            if not scoped or scoped != {(r["gene_id"], r["ec"], r["reaction_id"],
+                                         r["mode"] + ":" + r["lookup_basis"], r["result"]) for r in entries}:
+                raise ValueError("Missing or inconsistent activity evidence")
         if report is not None:
             _check_request(directory, report, sequences, strict)
             audit = dict(audit, request_sha256=report["request_sha256"], handoff_inputs=report["inputs"])

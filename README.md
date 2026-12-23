@@ -231,6 +231,8 @@ Usage:
     to reuse verified vectors for identical sequences when updating the snapshot.
   - [EC preparation](docs/ec-handoff.md): `--annotation-backend agd --ez-stage --prepare-only` accepts `--work-dir` or `--fasta`. Only a gene and normalized EC with at least 0.4 source support can retrieve concrete AGD reactions. This mode performs no EZSpecificity inference.
     The [R36 route ledger](docs/ec-handoff.md#r36-route-ledger) preserves every passing gene, including those with no strict match. Signed reaction sides describe available materials, not substrate direction.
+    New R36 preparations also require the [protein-scoped activity supplement](docs/agd-activity.md).
+    It limits extra leaf equations to matched reference proteins with experimental citations.
   - [AGD formula audit and generic annotations](docs/agd-formula.md): `python -m src.agd_formula_release` builds a separate database snapshot with traceable R substitutions, inherited EC annotations and closed reaction exports.
   - [AGD open alternatives](docs/agd-formula.md#r4-find-independently-open-equations-for-unresolved-originals): `python -m src.agd_evidence_rescue` audits the outstanding R3 records and exports separately verified native metabolic and transport equations. `find_rescues` requires explicit opt-in for alternatives, including carrier changes.
   - [AGD model pool and family evidence](docs/agd-formula.md#r5-model-pool-and-family-evidence): `python -m src.agd_family_retention` exports unique open columns and separately records verified fatty-chain instances and conditional protein-state equations.

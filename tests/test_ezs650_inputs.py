@@ -87,6 +87,12 @@ def test_nothing_to_score_is_not_a_broken_bundle(tmp_path):
         read_inputs(tmp_path)
 
 
+def test_standalone_scoped_route_requires_activity_ledger(tmp_path):
+    _bundle(tmp_path, route_changes={"basis": "sequence_match:single_protein_ec"})
+    with pytest.raises(ValueError, match="activity evidence"):
+        read_inputs(tmp_path)
+
+
 @pytest.mark.parametrize("bad", [
     {"route_changes": {"score": "nan"}}, {"route_changes": {"score": "0.3"}},
     {"route_changes": {"sources": "clean;clean"}}, {"route_changes": {"sources": "clean"}},
