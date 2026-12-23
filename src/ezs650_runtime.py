@@ -37,7 +37,8 @@ def _expand(table, start, lengths, maximum):
 class PairBank:
     """Keep molecule features and one contiguous slab of proteins on the device."""
 
-    def __init__(self, frame, device, cache, resources, slab_tokens=350000, *, resident=False):
+    def __init__(self, frame, device, cache, resources, slab_tokens=350000, *, resident=False,
+                 windowed=False):
         self.device = torch.device(device)
         cache = Path(cache)
         if slab_tokens < 1 or frame.empty or frame[["sequence", "smiles"]].isnull().any().any():
@@ -47,7 +48,12 @@ class PairBank:
         order = np.random.default_rng(3407).permutation(len(seqs))
         pi = np.argsort(order)[pi]
         seqs = seqs[order]
-        protein.prepare(cache, seqs, device)
+        prepare = protein.prepare_windows if windowed else protein.prepare
+        read = protein.read_windows if windowed else protein.read
+        # Research CPU inference encodes in FP32, CUDA uses FP16. Keep the
+        # CPU fragments out of the historical GPU feature directory.
+        protein_cache = cache / "research-cpu" if windowed and self.device.type == "cpu" else cache
+        prepare(protein_cache, seqs, device)
         lig_dir = cache / "ligand"
         ligand.ensure_ligands(smiles, lig_dir, resources, device=device)
         if self.device.type == "cuda":
@@ -56,7 +62,7 @@ class PairBank:
         self.pstart = self.plen.cumsum() - self.plen
         # On large GPUs populate the same token table directly on the device.
         # Keep slab boundaries so the training sampler is unaffected.
-        self.proteins = _pack((protein.read(cache, s) for s in seqs), self.plen, protein.WIDTH,
+        self.proteins = _pack((read(protein_cache, s) for s in seqs), self.plen, protein.WIDTH,
                               device=self.device if resident else "cpu")
         features = [ligand.load_ligand(s, lig_dir) for s in smiles]
         self.alen = np.array([len(x[0]) for x in features], dtype=np.int64)

@@ -149,10 +149,13 @@ def prepare_archive(work, db, reference, output, *, index_sha256, resource_root=
     return report
 
 
-def add_input_arguments(parser, *, allow_prepared=False):
+def add_input_arguments(parser, *, allow_prepared=False, allow_targets=False):
     source = parser.add_mutually_exclusive_group(required=True)
     if allow_prepared:
         source.add_argument("--prepared-dir", type=Path, help="Reuse a verified R36 EC handoff")
+    if allow_targets:
+        source.add_argument("--research-targets", type=Path,
+                            help="Explicit replay TSV: gene_id, sequence, reaction_id (nc650-research only)")
     source.add_argument("--work-dir", type=Path, help="Existing three-tool + embedding archive")
     source.add_argument("--fasta", type=Path, help="Run direct annotation on all submitted proteins")
     parser.add_argument("--resource-root", type=Path, default=ROOT)
