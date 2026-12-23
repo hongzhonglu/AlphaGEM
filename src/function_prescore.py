@@ -14,6 +14,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.cell import WriteOnlyCell
 
 from .ec_specificity import SOURCE_WEIGHTS, content_digest, file_digest, gene_id, read_sequences
+from .eggnog_ko import ko_calls
 
 
 THRESHOLD = 0.4
@@ -117,7 +118,8 @@ def _verify_archive(work, files, inputs):
     if archive.get("schema") != "ec-fasta-v1" or archive.get("status") != "completed":
         raise ValueError("Incomplete EC FASTA archive")
     manifest = archive.get("files", {})
-    expected = {str(files[k].relative_to(work)): inputs[k] for k in ("fasta", "clean", "deepec", "eggnog")}
+    expected = {str(files[k].relative_to(work)): inputs[k]
+                for k in ("fasta", "clean", "deepec", "eggnog", "egg_raw") if k in files}
     if not expected.items() <= manifest.items():
         raise ValueError("EC FASTA archive does not match tool inputs")
     for key, digest in manifest.items():
@@ -126,7 +128,7 @@ def _verify_archive(work, files, inputs):
             raise ValueError(f"EC FASTA archive file mismatch: {key}")
 
 
-def _plm(summary, hits, targets, run):
+def _plm(summary, hits, targets, run, external):
     """Verify aggregates against independently retained per-reference evidence."""
     release = run["release"] if run else None
     mappings = {}
@@ -146,11 +148,12 @@ def _plm(summary, hits, targets, run):
     references = defaultdict(set)
     maximum = defaultdict(float)
     identical = Counter()
-    for row in _tsv(hits, (*required, "reference_id", "identical")):
+    flags = ("same_accession", "same_model_input") if external is not None else ()
+    for row in _tsv(hits, (*required, "reference_id", "identical", *flags)):
         key = row["gene_id"], row["ec"]
         ref = row["reference_id"].strip()
         if (key not in mappings or row["release"] != release or not ref
-                or row["identical"] not in {"0", "1"} or ref in references[key]):
+                or any(row[f] not in {"0", "1"} for f in ("identical", *flags)) or ref in references[key]):
             raise ValueError(f"Unmatched or duplicate PLMSearch reference: {key}, {ref}")
         references[key].add(ref)
         score = _probability(row["score"])
@@ -158,6 +161,9 @@ def _plm(summary, hits, targets, run):
             raise ValueError("PLMSearch hit below recorded threshold")
         maximum[key] = max(maximum[key], score)
         identical[key] += int(row["identical"])
+        if (external is not None and score > 0.9 and gene_id(ref) != key[0]
+                and all(row[f] == "0" for f in ("identical", *flags))):
+            external[key] += 1
     for key, (score, count) in mappings.items():
         if len(references[key]) != count or maximum[key] != score:
             raise ValueError(f"PLMSearch aggregate disagrees with raw hits: {key}")
@@ -167,7 +173,7 @@ def _plm(summary, hits, targets, run):
         raise ValueError("PLMSearch row counts differ from manifest")
 
 
-def _source_calls(files, targets, counts, run):
+def _source_calls(files, targets, counts, run, external):
     for source, reader in (("clean", _clean), ("deepec", _deep), ("eggnog", _eggnog)):
         seen = set()
         for label, raw, score in reader(files[source]):
@@ -184,7 +190,8 @@ def _source_calls(files, targets, counts, run):
         for gene in sorted(missing):
             yield gene, source, "", None, "", "", ""
     seen = set()
-    for gene, raw, score, release, count, identical in _plm(files["plmsearch"], files["hits"], targets, run):
+    for gene, raw, score, release, count, identical in _plm(
+            files["plmsearch"], files["hits"], targets, run, external):
         seen.add(gene)
         yield gene, "plmsearch", raw, score, release, count, identical
     for gene in sorted(targets - seen):
@@ -213,15 +220,20 @@ def _canonical(raw, normalize):
     return mapped, reason, "counted"
 
 
-def _record_votes(path, calls, normalize, counts):
+def _record_votes(stage, files, targets, run, normalize, counts, refresh_index):
     # Cache only within this run: normalizers are bound to an individual release.
     canonical = lru_cache(maxsize=None)(lambda raw: _canonical(raw, normalize))
     votes = defaultdict(set)
-    with path.open("x", encoding="utf-8", newline="") as handle:
+    external = Counter() if "ko" in files else None
+    direct = set()
+    with (stage / "protein_ec_evidence.tsv").open("x", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
         writer.writerow(_EVIDENCE)
-        for gene, source, raw, score, release, nref, identical in calls:
+        for gene, source, raw, score, release, nref, identical in _source_calls(
+                files, targets, counts, run, external):
             ec, reason, status = canonical(raw)
+            if source == "eggnog" and status != "no_ec":
+                direct.add(gene)
             weight = 0
             if status == "counted":
                 if source == "clean" and score <= CLEAN_THRESHOLD:
@@ -233,6 +245,37 @@ def _record_votes(path, calls, normalize, counts):
                     weight = SOURCE_WEIGHTS[source]
             counts["evidence"][status] += 1
             writer.writerow((gene, source, raw, ec, reason, score, status, weight, release, nref, identical))
+        if external is not None:
+            counts["ko"] = Counter()
+            calls = ko_calls(files, targets, canonical, direct, external,
+                             stage / "eggnog_ko.tsv", counts["ko"])
+            for gene, ec, ko, hits in calls:
+                tools = votes[gene, ec]
+                if "eggnog" in tools or "plmsearch" not in tools:
+                    raise ValueError(f"KO vote inconsistent with primary sources: {gene} {ec}")
+                tools.add("eggnog")
+                counts["evidence"]["counted"] += 1
+                writer.writerow((gene, "eggnog", "", ec, "ko_unique_current", "", "counted",
+                                 SOURCE_WEIGHTS["eggnog"], ko, hits, 0))
+        if refresh_index is not None:
+            from .ec_refresh import refresh_calls
+
+            existing = defaultdict(set)
+            for (gene, ec), tools in votes.items():
+                if "deepec" in tools:
+                    existing[gene].add(ec)
+            seq = read_sequences(files["fasta"])
+            queries = {g: seq[g] for g in targets}
+            added = refresh_calls(queries, existing, refresh_index, stage)
+            for gene, ec in added:
+                if (gene not in targets or existing.get(gene) or "deepec" in votes[gene, ec]
+                        or canonical(ec) != (ec, "current", "counted")):
+                    raise ValueError(f"Invalid DeepEC supplemental assignment: {gene} {ec}")
+                votes[gene, ec].add("deepec")
+                counts["evidence"]["counted"] += 1
+                writer.writerow((gene, "deepec", "", ec, "alignment_consensus", "", "counted",
+                                 SOURCE_WEIGHTS["deepec"], "2026_04", "", 0))
+            counts["refreshed_gene_ec"] = len(added)
     return votes
 
 
@@ -263,7 +306,7 @@ def _write_scores(stage, votes):
 
 
 def prescore(work, plm_dir, output, *, targets, normalize=None, reference_sha256=None,
-             plm_threshold=0.9, allow_unbound=False):
+             plm_threshold=0.9, allow_unbound=False, ko_index=None, refresh_index=None):
     """Return passed (gene_id, ec, sources, score) records and publish the audit atomically.
 
     Inputs use a shared, explicit target set, which may be a subset of a historical
@@ -293,6 +336,12 @@ def prescore(work, plm_dir, output, *, targets, normalize=None, reference_sha256
     archive = work / "ec_fasta_manifest.json"
     if os.path.lexists(archive):
         files.update(archive=archive, fasta=work / f"{name}.fasta")
+    if ko_index is not None and targets:
+        if normalize is None:
+            raise ValueError("KO supplementation requires AGD EC normalization")
+        files.update(ko=Path(ko_index), egg_raw=work / f"test{name}.emapper.annotations")
+    if refresh_index is not None and (normalize is None or "manifest" not in files):
+        raise ValueError("EC refresh requires verified PLM inputs and AGD normalization")
 
     def hashes():
         return {key: file_digest(path) for key, path in files.items()}
@@ -306,8 +355,7 @@ def prescore(work, plm_dir, output, *, targets, normalize=None, reference_sha256
     with TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp) / "result"
         stage.mkdir()
-        calls = _source_calls(files, targets, counts, run)
-        votes = _record_votes(stage / "protein_ec_evidence.tsv", calls, normalize, counts)
+        votes = _record_votes(stage, files, targets, run, normalize, counts, refresh_index)
         if inputs != hashes():
             raise ValueError("Tool inputs changed while collecting EC evidence")
         passing = _write_scores(stage, votes)
@@ -321,6 +369,8 @@ def prescore(work, plm_dir, output, *, targets, normalize=None, reference_sha256
             schema="ec-prescore-v1", status="passed" if passing else "nothing_to_score",
             input_sha256=inputs, target_ids_sha256=content_digest(sorted(targets)),
             plm_binding="verified" if run else "unbound",
+            ko_supplement="enabled" if "ko" in files else "no_targets" if not targets else "disabled",
+            refresh_enabled=refresh_index is not None,
             plm_release=run["release"] if run else None,
             reference_sha256=run["reference_sha256"] if run else None,
             plm_threshold=run["threshold"] if run else None,

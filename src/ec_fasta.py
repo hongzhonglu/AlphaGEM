@@ -91,36 +91,10 @@ def _eggnog(stage, sandbox, root, targets):
 
 
 def _deepec(stage, sandbox, root):
-    tools = root / "tools/DeepProZyme"
-    sandbox.mkdir()
-    for asset in ("model", "Rostlab"):
-        (sandbox / asset).symlink_to(tools / asset)
-    (sandbox / "input.fasta").symlink_to(stage / f"{stage.name}.fasta")
-    conda = os.getenv("CONDA_EXE") or "conda"
-    _call([conda, "run", "--no-capture-output", "-n", "deepectransformer", "python", "-B",
-           str(Path(__file__).resolve()), "deepec", str(tools)], sandbox, stage / "deepec.log")
-    # DeepProZyme internally uses subprocess.call for its optional fallback.
-    # A failed search must not be silently counted as a negative prediction.
-    tmp = sandbox / "results/tmp"
-    if (tmp / "temp_seq.fa").exists() and not (tmp / "blast_tmp_result.txt").is_file():
-        raise RuntimeError("DeepEC fallback search did not complete")
-    (sandbox / "results").rename(stage / f"{stage.name}_deepec_result")
+    from .deepec_runtime import run_deepec
 
-
-def _deep_worker(tools):
-    """Only the bundled fallback's subprocess.call may ignore a nonzero DIAMOND exit."""
-    import runpy
-    from types import SimpleNamespace
-
-    sys.path.insert(0, str(tools))
-    from deepec import homology
-
-    # Isolate the compatibility shim in this child; retain the tool's own CLI,
-    # DIAMOND arguments and merge logic. Do not patch global subprocess.call.
-    homology.subprocess = SimpleNamespace(call=subprocess.check_call, STDOUT=subprocess.STDOUT)
-    sys.argv = [str(tools / "run_deepectransformer.py"), "-i", "input.fasta", "-o", "results",
-                "-g", "cpu", "-b", "4", "-cpu", "2"]
-    runpy.run_path(sys.argv[0], run_name="__main__")
+    run_deepec(stage / f"{stage.name}.fasta", stage / f"{stage.name}_deepec_result",
+               root / "tools/DeepProZyme", log=stage / "deepec.log")
 
 
 def _clean_worker(app, stage):
@@ -209,9 +183,7 @@ def prepare_fasta(fasta: Path, work: Path, root: Path):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["deepec"]:
-        _deep_worker(Path(sys.argv[2]))
-    elif sys.argv[1:2] == ["clean"]:
+    if sys.argv[1:2] == ["clean"]:
         _clean_worker(Path(sys.argv[2]), Path(sys.argv[3]))
     else:
         raise SystemExit("Use prepare_fasta() to prepare the EC work directory")

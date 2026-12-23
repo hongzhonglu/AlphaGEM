@@ -23,22 +23,20 @@ Downloadable eggNOG databases are excluded from the archive and prepared using
 the bundled tool's own methods. The existing Rhea annotation rules and reaction
 pool remain in use.
 
-## Prepare envrionment: #
-It need to create two enviroment as DeepECtransformer uses the old version of pytorch.
+## Prepare the environment #
+DeepEC and the other annotation tools run in one AlphaGEM environment.
+The [DeepEC adapter](docs/RESOURCE_INSTALLATION.md#deepec-runtime) uses
+the existing trained checkpoint and tokenizer from the resource bundle.
 
 * __1.create environment for AlphaGEM:__
 
       conda env create -f AlphaGEM.yml
 
-* __2.create enviroment for deepectransformer:__
-  
-      conda env create -f deepecenvironment.yml
-  
-* __3.activate AlphaGEM environment:__
+* __2.activate AlphaGEM environment:__
   
       conda activate AlphaGEM
   
-* __4.install PyTorch/CUDA/cuDNN:__
+* __3.install PyTorch/CUDA/cuDNN:__
  
    Please install a compatible combination of `PyTorch`, `CUDA`, and `cuDNN` for your system yourself. (Recommended `PyTorch` version: >= 2.4.0)
   
@@ -46,15 +44,15 @@ It need to create two enviroment as DeepECtransformer uses the old version of py
   
    >Tested platform for this project: `PyTorch 2.9.0` + `CUDA 13.0` on `Nvidia GeForce RTX 5080` and `RTX 5070ti`.
 
-* __5.install ESM (provides `esm` package used by embeddings):__
+* __4.install ESM (provides `esm` package used by embeddings):__
 
       pip install fair-esm==2.0.0
 
-* __6.prepare the source data:__
+* __5.prepare the source data:__
   
       python setup.py install
 
-* __7.Select and license an optimizer (Gurobi or COPT):__
+* __6.Select and license an optimizer (Gurobi or COPT):__
 
   Choose either Gurobi or COPT and configure a valid license for your chosen
   optimizer. Both are supported through COBRApy/optlang.
@@ -203,6 +201,10 @@ Usage:
     substrate SMILES without docking: the [150M baseline](docs/ezs-no-complex.md)
     and [NC650 with bidirectional residue–atom attention](docs/ezs-nc650.md).
     Both support FASTA input. Their scores are not AGD insertion evidence.
+    Before EC preparation from FASTA or an archive with raw eggNOG records,
+    [install the pinned KO–EC table](docs/ec-prescore.md#eggnog-ko-supplement).
+    A unique KO with matching non-self PLMSearch evidence can supply the
+    missing eggNOG EC vote. The 0.4 gate is unchanged.
     For the trained four-fold NC650 release use
     [`--annotation-backend agd --ez-stage --ez-model nc650`](docs/ezs-nc650-stage.md).
     It accepts `--fasta`, `--work-dir` or `--prepared-dir` and reports
@@ -231,6 +233,10 @@ Usage:
     to reuse verified vectors for identical sequences when updating the snapshot.
   - [EC preparation](docs/ec-handoff.md): `--annotation-backend agd --ez-stage --prepare-only` accepts `--work-dir` or `--fasta`. Only a gene and normalized EC with at least 0.4 source support can retrieve concrete AGD reactions. This mode performs no EZSpecificity inference.
     The [R36 route ledger](docs/ec-handoff.md#r36-route-ledger) preserves every passing gene, including those with no strict match. Signed reaction sides describe available materials, not substrate direction.
+    For new R36 preparations, build the [missing-EC search index](docs/ec-refresh.md)
+    and the [protein-scoped activity supplement](docs/agd-activity.md) under the same resource root.
+    The former fills only missing DeepEC calls. The latter adds no votes.
+    It limits extra leaf equations to matched reference proteins with experimental citations.
   - [AGD formula audit and generic annotations](docs/agd-formula.md): `python -m src.agd_formula_release` builds a separate database snapshot with traceable R substitutions, inherited EC annotations and closed reaction exports.
   - [AGD open alternatives](docs/agd-formula.md#r4-find-independently-open-equations-for-unresolved-originals): `python -m src.agd_evidence_rescue` audits the outstanding R3 records and exports separately verified native metabolic and transport equations. `find_rescues` requires explicit opt-in for alternatives, including carrier changes.
   - [AGD model pool and family evidence](docs/agd-formula.md#r5-model-pool-and-family-evidence): `python -m src.agd_family_retention` exports unique open columns and separately records verified fatty-chain instances and conditional protein-state equations.
