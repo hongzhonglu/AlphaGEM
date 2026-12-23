@@ -15,19 +15,15 @@ from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 
-import numpy as np
-import pandas as pd
-
 from . import ec_handoff
 from .agd_routes import _FIELDS, _SIDES
 from .ec_specificity import content_digest, file_digest
 from .ezs650_inputs import read_inputs
+from .ezs650_pairs import PAIR_FIELDS as _PAIR_FIELDS, score_blocks as _score, write_table as _table
 from .ezs_nc_data import canonical_smiles, normalize_sequence
 
 
 _SCORE_ROUTES = {"retrieved", "one_side"}
-_PAIR_FIELDS = ("pair_id", "sequence_sha256", "smiles", "fold0", "fold1", "fold2", "fold3",
-                "mean_score", "folds_above_cutoff")
 _SIDE_FIELDS = ("gene_id", "reaction_id", "ecs", "side", "status", "ligand_pairs",
                 "min_pair_mean", "shared_with")
 
@@ -71,28 +67,6 @@ def collect(routes, sequences, materials):
     too_long = {g: len(sequences[g].strip().removesuffix("*"))
                 for g, seq in proteins.items() if seq is None}
     return pairs, sides, targets, collisions, too_long
-
-
-def _score(pairs, ensemble, cache, resources, chunk_size=4096):
-    keys = list(pairs)
-    for start in range(0, len(keys), chunk_size):
-        block = keys[start:start + chunk_size]
-        frame = pd.DataFrame(block, columns=["sequence", "smiles"])
-        matrix = ensemble.score(frame, cache, resources)
-        if matrix.shape != (len(block), 4) or not np.isfinite(matrix).all():
-            raise ValueError("Incomplete NC650 score block")
-        for key, scores in zip(block, matrix):
-            seq, smiles = key
-            yield (pairs[key], sha256(seq.encode("ascii")).hexdigest(), smiles,
-                   *map(float, scores), float(np.mean(scores, dtype=np.float64)),
-                   int(np.count_nonzero(scores >= ensemble.thresholds)))
-
-
-def _table(path, fields, rows):
-    with path.open("x", encoding="utf-8", newline="") as f:
-        writer = csv.writer(f, delimiter="\t", lineterminator="\n")
-        writer.writerow(fields)
-        writer.writerows(rows)
 
 
 def score_prepared(directory, output, ensemble, cache, resources):
@@ -166,6 +140,8 @@ def run(args):
         raise FileExistsError(f"Use a new output directory: {out}")
     if args.prepared_dir and (args.index or args.ec_reference or args.exclude_self):
         raise ValueError("Cannot change search or index options for a prepared handoff")
+    if args.research_targets and (args.ez_model != "nc650-research" or args.ec_reference or args.exclude_self):
+        raise ValueError("Explicit targets require nc650-research without EC search options")
     cache = args.nc650_cache or assets / "nc650"
     if cache.resolve().is_relative_to(out.resolve()):
         raise ValueError("Keep the feature cache outside the result directory")
@@ -175,12 +151,17 @@ def run(args):
         stage = Path(tmp) / "result"
         stage.mkdir()
         directory = args.prepared_dir
-        if directory is None:
-            args.index = args.index or root / "data_available/agd/AGD-v2.7-R36/ec.sqlite"
+        args.index = args.index or root / "data_available/agd/AGD-v2.7-R36/ec.sqlite"
+        if directory is None and not args.research_targets:
             directory = stage / "prepared"
             ec_handoff.prepare(args, directory)
-        report = score_prepared(directory, stage, ensemble, cache,
-                                args.nc650_resources or assets / "zenodo-17981381")
+        resources = args.nc650_resources or assets / "zenodo-17981381"
+        if args.ez_model == "nc650-research":
+            from .ezs650_research import score_research
+            report = score_research(directory, stage, ensemble, cache, resources,
+                                    args.index, args.research_targets)
+        else:
+            report = score_prepared(directory, stage, ensemble, cache, resources)
         stage.rename(out)
     return report
 
@@ -189,8 +170,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--annotation-backend", choices=["agd"], required=True)
     parser.add_argument("--ez-stage", action="store_true", required=True)
-    parser.add_argument("--ez-model", choices=["nc650"], required=True)
-    ec_handoff.add_input_arguments(parser, allow_prepared=True)
+    parser.add_argument("--ez-model", choices=["nc650", "nc650-research"], required=True)
+    ec_handoff.add_input_arguments(parser, allow_prepared=True, allow_targets=True)
     parser.add_argument("--nc650-model-dir", type=Path, help="Root with fold0..3/enhanced/model.pt")
     parser.add_argument("--nc650-cache", type=Path, help="Shared ESM-2/GROVER feature cache")
     parser.add_argument("--nc650-resources", type=Path, help="Zenodo 17981381 resource directory")
@@ -199,7 +180,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         report = run(args)
-    except (KeyError, OSError, ValueError, RuntimeError, sqlite3.DatabaseError) as exc:
+    except (csv.Error, KeyError, OSError, ValueError, RuntimeError, sqlite3.DatabaseError) as exc:
         parser.error(str(exc))
     print(json.dumps(report, indent=2))
     return 0

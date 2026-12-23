@@ -33,7 +33,7 @@ def main():
     router = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     router.add_argument("--annotation-backend", action="append")
     router.add_argument("--ez-stage", action="store_true")
-    router.add_argument("--ez-model", choices=["nc650"])
+    router.add_argument("--ez-model", choices=["nc650", "nc650-research"])
     router.add_argument("--prepare-only", action="store_true")
     router.add_argument("--decisions")
     selected, _ = router.parse_known_args()
@@ -41,7 +41,7 @@ def main():
         router.error("Specify --annotation-backend only once")
     if selected.ez_model:
         if selected.annotation_backend != ["agd"] or not selected.ez_stage:
-            router.error("--ez-model nc650 requires --annotation-backend agd --ez-stage")
+            router.error("--ez-model requires --annotation-backend agd --ez-stage")
         if selected.prepare_only or selected.decisions is not None:
             router.error("NC650 scores evidence only; omit --prepare-only and --decisions")
         from src.ezs650_stage import main as nc650_main
@@ -64,7 +64,7 @@ def main():
     parser = argparse.ArgumentParser(description="Reconstruct a metabolic model with AlphaGEM.",
                                      allow_abbrev=False,
                                      epilog="Use --annotation-backend agd --help for AGD migration and insertion; "
-                                            "add --ez-stage --ez-model nc650 for no-complex R36 scoring, "
+                                            "add --ez-stage --ez-model nc650 or nc650-research for R36 scoring, "
                                             "--ez-stage for original scoring or --ez-stage with --decisions "
                                             "to check new AGD assignments before insertion.")
     parser.add_argument('--mode',type=str,default='structure_alignment',choices=['structure_alignment','plmsearch'])

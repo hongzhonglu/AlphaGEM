@@ -14,6 +14,35 @@ from .ezs_nc_protein import _batches
 ENCODER = "esm2_t33_650M_UR50D"
 CHECKSUM = "ea9d0522b335a8778dea6535a65301f10208dece28cd5865482b0b1fc446168c"
 WIDTH = 1280
+WINDOW = 1022
+STRIDE = 768
+
+
+def window_starts(length):
+    """Evenly space full windows, including both ends (maximum stride 768)."""
+    last = max(0, length - WINDOW)
+    steps = (last + STRIDE - 1) // STRIDE
+    return np.linspace(0, last, steps + 1, dtype=int).tolist()
+
+
+def prepare_windows(root, sequences, device):
+    fragments = [s[i:i + WINDOW] for s in sequences for i in window_starts(len(s))]
+    prepare(root, fragments, device, budget=2100)
+
+
+def read_windows(root, sequence):
+    """Blend overlapping residue vectors, never logits or padded tokens."""
+    if len(sequence) <= WINDOW:
+        return read(root, sequence)
+    total = np.zeros((len(sequence), WIDTH), dtype=np.float32)
+    counts = np.zeros((len(sequence), 1), dtype=np.float32)
+    for start in window_starts(len(sequence)):
+        region = slice(start, start + WINDOW)
+        total[region] += read(root, sequence[region])
+        counts[region] += 1
+    if not counts.all():
+        raise ValueError("ESM window coverage gap")
+    return (total / counts).astype(np.float16)
 
 
 def path_for(root, sequence):

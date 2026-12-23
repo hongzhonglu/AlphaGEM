@@ -26,7 +26,7 @@ def _fasta(path):
     return proteins
 
 
-def _inputs(pairs, fasta):
+def _inputs(pairs, fasta, *, normalize=normalize_sequence):
     proteins = _fasta(fasta) if fasta is not None else None
     required = {"gene" if proteins is not None else "sequence", "smiles"}
     with pairs.open(encoding="utf-8-sig", newline="") as fp:
@@ -42,13 +42,13 @@ def _inputs(pairs, fasta):
             fields = dict(zip(headers, row))
             try:
                 if proteins is None:
-                    sequence = normalize_sequence(fields["sequence"])
+                    sequence = normalize(fields["sequence"])
                 else:
                     gene = fields["gene"]
                     if gene not in proteins:
                         raise ValueError(f"No exact FASTA ID {gene!r}")
-                    sequence = normalize_sequence(proteins[gene])
-                    if "sequence" in fields and normalize_sequence(fields["sequence"]) != sequence:
+                    sequence = normalize(proteins[gene])
+                    if "sequence" in fields and normalize(fields["sequence"]) != sequence:
                         raise ValueError(f"Sequence disagrees with FASTA ID {gene!r}")
                 features.append((sequence, canonical_smiles(fields["smiles"])))
             except ValueError as exc:

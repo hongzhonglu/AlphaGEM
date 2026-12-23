@@ -34,13 +34,16 @@ class _Ensemble:
             for i, digest in enumerate(CHECKPOINT_SHA256)
         ])
 
-    def score(self, frame, cache, resources):
+    def score(self, frame, cache, resources, *, windowed=False):
         """Return one probability per input position and fold, with no pooling or vote."""
         if frame.empty:
             return np.empty((0, len(self.models)), dtype=np.float32)
-        bank = runtime.PairBank(frame, self.device, cache, resources)
+        options = {"windowed": True} if windowed else {}
+        bank = runtime.PairBank(frame, self.device, cache, resources, **options)
         indices = np.arange(len(frame))
-        scores = np.stack([runtime.predict(model, bank, indices) for model in self.models], axis=1)
+        batch_size = max(1, min(32, 8192 // max(map(len, frame.sequence)))) if windowed else 128
+        scores = np.stack([runtime.predict(model, bank, indices, batch_size=batch_size)
+                           for model in self.models], axis=1)
         if (scores.shape != (len(frame), len(self.models)) or not np.isfinite(scores).all()
                 or (scores < 0).any() or (scores > 1).any()):
             raise ValueError("Expected one finite probability per NC650 pair and fold")

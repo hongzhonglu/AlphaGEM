@@ -208,6 +208,11 @@ Usage:
     It accepts `--fasta`, `--work-dir` or `--prepared-dir` and reports
     protein–ligand evidence for R36. No docking or complex feature pack
     is needed. Omitting `--ez-model` retains the original 3-D workflow.
+    The [NC650 research scorer](docs/ezs650-research.md) runs independently
+    with `python -m src.ezs650_pairs --pairs pairs.csv --output-dir working/pairs`.
+    Use `--ez-model nc650-research` in the AGD stage to score individual
+    participants, including those on incomplete sides, and merge the scores
+    back to each reaction with source and structure flags.
     Both training commands also accept `--cohort cold-seven --fold N` for
     [unseen enzymes and substrates](docs/ezs-nc650-cold.md). NC650 uses the
     released AP-based schedule in this mode and prohibits checkpoint reuse.
