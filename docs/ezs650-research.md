@@ -68,14 +68,36 @@ The adapter never fills missing scores with zeros or generates structures.
 - `nc650_pairs.tsv`: deduplicated scores as for standalone use.
 - `nc650_sides.tsv`: molecule-to-pair links, roles, sources, missing terms
   and side completeness. The two signs are stoichiometric, not physiological.
-- `nc650_reactions.tsv`: one row per gene and equation with origin ECs,
+- `nc650_reactions.tsv`: one row per gene and leaf equation with origin ECs,
   number of usable sides, windowing, currency-only flag and the unweighted
   mean of distinct pair means. `complete_side` means at least one side has
   usable input and no unresolved terms. `partial_only` and `drawing_only`
   are separately identified. No encodable input gives
   `no_encodable_molecule`, a blank score and an incomplete report.
-- `nc650_routes.tsv` and `nc650_report.json`: source correspondence,
-  counts, hashes and model metadata.
+- `nc650_excluded.tsv`: the other gene–equation readouts with exclusion
+  reasons, for auditing only. Both tables retain their own pair means.
+- `nc650_routes.tsv` includes `reaction_exclusion`. The v2 report records
+  the full scoring counts, leaf counts, exclusion counts and hierarchy hashes.
+
+### What qualifies as a leaf
+
+Check the full paired R36 release, not a gene's short list. Resolve aliases,
+ignore self-links and withdrawn instances, and exclude every parent in
+`replay_active_instance`, `generic_instance` and `fatty_instance`, including
+intermediate nodes. Exclude explicitly generic parents even without children.
+The pinned Rhea 143 supplement covers approved subclass links and explicit
+variable terms (GENERIC, POLYMER or formula R). Apply these to AGD only with
+verified mappings. A shared EC, a missing structure or a bare cross-reference
+does not establish parenthood. A parent never supplies a label to its children:
+each leaf needs its own retrieval evidence. A gene can have zero leaves.
+The rule applies to automated retrieval and explicit replay; the independent
+pair scorer and the original route and side ledgers retain their full scope.
+
+To regenerate the small supplement from the pinned R36 master, Rhea RDF and
+audit ledger, run `python -m scripts.build_agd_leaf_sources --resource-root .
+--out /tmp/agd_leaf_rhea.json` with a new output path. Compare with
+`src/agd_leaf_rhea.json` before replacing it and updating its digest in
+`src/agd_leaf.py`. No RDF download or processing is needed at inference.
 
 The pair mean is a descriptive statistic. It cannot establish catalysis
 or admit a reaction into a metabolic model. The original `--ez-model nc650`

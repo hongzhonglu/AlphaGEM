@@ -212,7 +212,10 @@ Usage:
     with `python -m src.ezs650_pairs --pairs pairs.csv --output-dir working/pairs`.
     Use `--ez-model nc650-research` in the AGD stage to score individual
     participants, including those on incomplete sides, and merge the scores
-    back to each reaction with source and structure flags.
+    back to equations. Only R36 leaves without explicit generic markers
+    appear in `nc650_reactions.tsv`; see `nc650_excluded.tsv` for the rest.
+    [Evaluation](docs/ezs-role-study.md) uses the same rule for predictions,
+    legacy annotations and reference labels.
     Both training commands also accept `--cohort cold-seven --fold N` for
     [unseen enzymes and substrates](docs/ezs-nc650-cold.md). NC650 uses the
     released AP-based schedule in this mode and prohibits checkpoint reuse.
