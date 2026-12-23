@@ -203,6 +203,10 @@ Usage:
     substrate SMILES without docking: the [150M baseline](docs/ezs-no-complex.md)
     and [NC650 with bidirectional residue–atom attention](docs/ezs-nc650.md).
     Both support FASTA input. Their scores are not AGD insertion evidence.
+    Before EC preparation from FASTA or an archive with raw eggNOG records,
+    [install the pinned KO–EC table](docs/ec-prescore.md#eggnog-ko-supplement).
+    A unique KO with matching non-self PLMSearch evidence can supply the
+    missing eggNOG EC vote. The 0.4 gate is unchanged.
     For the trained four-fold NC650 release use
     [`--annotation-backend agd --ez-stage --ez-model nc650`](docs/ezs-nc650-stage.md).
     It accepts `--fasta`, `--work-dir` or `--prepared-dir` and reports
