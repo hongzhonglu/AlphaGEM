@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 from tempfile import TemporaryDirectory
 
 from . import ec_handoff
@@ -138,6 +139,13 @@ def run(args):
     out = args.output_dir.absolute()
     if os.path.lexists(out):
         raise FileExistsError(f"Use a new output directory: {out}")
+    verify = getattr(args, "verify_activities", False)
+    if verify:
+        if args.ez_model != "nc650-research" or args.research_targets or args.exclude_self:
+            raise ValueError("--verify-activities needs nc650-research with a full production EC handoff")
+        if args.prepared_dir and not (args.prepared_dir / "target").is_dir():
+            raise ValueError("Archived preparation lacks target/. Score without --verify-activities, "
+                             "then run python -m src.reaction_decisions with the original --work-dir")
     if args.prepared_dir and (args.index or args.ec_reference or args.exclude_self):
         raise ValueError("Cannot change search or index options for a prepared handoff")
     if args.research_targets and (args.ez_model != "nc650-research" or args.ec_reference or args.exclude_self):
@@ -162,6 +170,10 @@ def run(args):
                                     args.index, args.research_targets)
         else:
             report = score_prepared(directory, stage, ensemble, cache, resources)
+        if verify:
+            from .reaction_decisions import run as verify_activities
+            decisions = verify_activities(root, directory, stage, stage / "annotations", args.work_dir)
+            report = dict(report, annotations=decisions)
         stage.rename(out)
     return report
 
@@ -172,6 +184,8 @@ def main(argv=None):
     parser.add_argument("--ez-stage", action="store_true", required=True)
     parser.add_argument("--ez-model", choices=["nc650", "nc650-research"], required=True)
     ec_handoff.add_input_arguments(parser, allow_prepared=True, allow_targets=True)
+    parser.add_argument("--verify-activities", action="store_true",
+                        help="Verify cited full-sequence activities after nc650-research (no model edits)")
     parser.add_argument("--nc650-model-dir", type=Path, help="Root with fold0..3/enhanced/model.pt")
     parser.add_argument("--nc650-cache", type=Path, help="Shared ESM-2/GROVER feature cache")
     parser.add_argument("--nc650-resources", type=Path, help="Zenodo 17981381 resource directory")
@@ -180,7 +194,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         report = run(args)
-    except (csv.Error, KeyError, OSError, ValueError, RuntimeError, sqlite3.DatabaseError) as exc:
+    except (csv.Error, KeyError, OSError, ValueError, RuntimeError, sqlite3.DatabaseError,
+            subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
     print(json.dumps(report, indent=2))
     return 0
