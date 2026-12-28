@@ -9,6 +9,7 @@ import re
 import subprocess
 from tempfile import TemporaryDirectory
 
+from .agd_activity import verified_ec_aliases
 from .agd_leaf import load_leaf_policy
 from .agd_union_interface import open_handoff_index
 from .ec_refresh import DEFAULT_INDEX, _input_digest, _R36_SHA, _validate
@@ -143,8 +144,7 @@ class Catalogue:
             if digest in self.by_sequence:
                 self.prefix[digest] = row["input_sha256"]
                 self.accessions[digest].add(accession)
-        self.ec_alias = dict(db.execute("""SELECT ec,canonical_ec FROM ec_alias
-                                            WHERE reason IN ('current','transferred')"""))
+        self.ec_alias = verified_ec_aliases(db)
         self.pairs = {(e, rid): (bool(inherit), kind, result)
                       for e, rid, inherit, kind, result in db.execute(
                           "SELECT ec,reaction_id,inherited_only,kind,result FROM annotation_pair")}
@@ -155,7 +155,7 @@ class Catalogue:
 
         def count(gene, ref, tool):
             seq = ref["sequence_sha256"]
-            if (ref["accession"] in blocked_ids or self.prefix[seq] in blocked_inputs
+            if (not self.accessions[seq].isdisjoint(blocked_ids) or self.prefix[seq] in blocked_inputs
                     or excluded_pmids.intersection(ref["pmids"].split(";"))):
                 return
             proofs[gene, ref["ec"], ref["reaction_id"]][tool].add(seq)
@@ -163,8 +163,9 @@ class Catalogue:
         for row in table(plm):
             gene = row["gene_id"]
             if gene in sequences and float(row["score"]) > 0.9:
+                ec = self.ec_alias.get(row["ec"])
                 for ref in self.by_id.get(row["reference_id"], ()):
-                    if ref["ec"] == row["ec"]:
+                    if ref["ec"] == ec:
                         count(gene, ref, "plm")
         for gene in sequences:
             for seq in alignments.get(gene, ()):

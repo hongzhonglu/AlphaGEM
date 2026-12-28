@@ -69,9 +69,18 @@ def external_references(catalogue, blocked_ids, blocked_inputs, excluded_pmids=(
 
 def rank_scope(catalogue, targets, plm_rows, traces, fields, *, references=None):
     """Return ranked evidence for all prepared EC paths, including unsupported leaves."""
+    eligible = external_references(catalogue, set(targets),
+                                   {_input_digest(s) for s in targets.values()})
     if references is None:
-        references = external_references(catalogue, set(targets),
-                                         {_input_digest(s) for s in targets.values()})
+        references = eligible
+    else:
+        # A replay may exclude additional archives or publications. Its cache
+        # must never reintroduce submitted proteins or unverified activities.
+        for ec, refs in references.items():
+            allowed = eligible.get(ec, {})
+            for seq, leaves in refs.items():
+                if seq not in allowed or not allowed[seq].issuperset(leaves):
+                    raise ValueError("Ineligible cached external reference or reaction")
     groups = defaultdict(dict)
     for trace in traces:
         item = dict(zip(fields, trace, strict=True))

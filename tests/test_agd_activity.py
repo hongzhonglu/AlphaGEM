@@ -5,7 +5,7 @@ import sqlite3
 import pytest
 
 from src.agd_activity_build import clauses, lookup_key, _SCHEMA
-from src.agd_activity import _select
+from src.agd_activity import _select, verified_ec_aliases
 from src.ec_handoff import _map
 
 
@@ -65,3 +65,31 @@ def test_scope_is_per_gene_in_mapping_cache(tmp_path):
     assert missing == {"no_specific_equation": 1}
     with (tmp_path / "ec_reaction_mapping.tsv").open() as f:
         assert list(csv.DictReader(f, delimiter="\t"))[-1]["reaction_id"] == ""
+
+
+def test_activity_aliases_join_before_choosing_the_best_hit(tmp_path):
+    db = sqlite3.connect(":memory:")
+    db.executescript(_SCHEMA)
+    db.executescript("""
+        CREATE TABLE ec_alias(ec,canonical_ec,reason);
+        INSERT INTO ec_alias VALUES ('1.1.1.1','1.1.1.1','current'),
+                                    ('1.1.1.9','1.1.1.1','transferred'),
+                                    ('1.1.1.8',NULL,'split');
+    """)
+    db.execute("INSERT INTO activity VALUES(?,?,?,?,?,?,?,?,?)",
+               ("A", sha256(b"MG").hexdigest(), "11", "r", "34", "1.1.1.9", "1.1.1.1",
+                "activity_ec", "retrieved"))
+    path = tmp_path / "hits.tsv"
+    path.write_text("gene_id\tec\treference_id\tscore\tidentical\tsame_accession\tsame_model_input\n"
+                    "g\t1.1.1.1\tB\t.92\t0\t0\t0\n"
+                    "g\t1.1.1.9\tA\t.96\t0\t0\t0\n"
+                    "g\t1.1.1.8\tC\t.99\t0\t0\t0\n")
+    args = (db, [dict(gene_id="g", ec="1.1.1.1", score=.4)], {"g": "MA"}, path, False)
+    aliases = verified_ec_aliases(db)
+    result = list(_select(*args, aliases=aliases))
+    assert [(r[1], r[4]) for r in result] == [("1.1.1.1", "A")]
+    path.write_text(path.read_text() + "g\t1.1.1.1\tA\t.96\t0\t0\t0\n")
+    assert list(_select(*args, aliases=aliases)) == result
+    path.write_text(path.read_text().replace("A\t.96", "A\t.97", 1))
+    with pytest.raises(ValueError, match="Conflicting PLMSearch"):
+        list(_select(*args, aliases=aliases))

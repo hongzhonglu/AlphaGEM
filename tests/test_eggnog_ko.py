@@ -76,3 +76,23 @@ def test_disagreeing_eggnog_inputs_and_stale_resource_fail_closed(cohort):
     with pytest.raises(ValueError, match="pinned"):
         prescore(**cohort)
     assert not cohort["output"].exists()
+
+
+@pytest.mark.parametrize("also_current", [False, True])
+def test_ko_joins_transferred_plm_hits_and_deduplicates_accessions(cohort, also_current):
+    work = cohort["work"]
+    original = cohort["normalize"]
+    cohort["normalize"] = lambda ec: ("1.1.1.1", "transferred") if ec == "1.1.1.9" else original(ec)
+    table = work / "plmsearch_ec.tsv"
+    hits = work / "plmsearch_ec_hits.tsv"
+    table.write_text(table.read_text().replace("ok\t1.1.1.1", "ok\t1.1.1.9"))
+    hits.write_text(hits.read_text().replace("ok\t0\t1.1.1.1", "ok\t0\t1.1.1.9")
+                    .replace("ok\t1\t1.1.1.1", "ok\t1\t1.1.1.9"))
+    if also_current:
+        table.write_text(table.read_text() + "ok\t1.1.1.1\t0.99\tver\t1\n")
+        hits.write_text(hits.read_text() + "ok\t0\t1.1.1.1\t0.99\tver\t0\t0\t0\n")
+    assert prescore(**cohort) == [
+        dict(gene_id="ok", ec="1.1.1.1", score=0.4, sources=["eggnog", "plmsearch"])]
+    with (cohort["output"] / "eggnog_ko.tsv").open() as f:
+        row = next(r for r in csv.DictReader(f, delimiter="\t") if r["gene_id"] == "ok")
+    assert row["nonself_hits"] == "2"
