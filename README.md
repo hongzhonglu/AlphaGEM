@@ -223,6 +223,9 @@ Usage:
     per leaf equation, including the cited reference and exclusions. Existing
     NC650 results can be verified without repeating inference. An accepted
     catalytic annotation does not change GPRs, compartments or flux bounds.
+    Add [`--rank-activities`](docs/reaction-decisions.md#compare-external-references)
+    to this check for a separate within-EC ranking. Unreferenced leaves
+    remain visible, and ties never change an annotation decision.
     Both training commands also accept `--cohort cold-seven --fold N` for
     [unseen enzymes and substrates](docs/ezs-nc650-cold.md). NC650 uses the
     released AP-based schedule in this mode and prohibits checkpoint reuse.

@@ -143,6 +143,8 @@ class Catalogue:
             if digest in self.by_sequence:
                 self.prefix[digest] = row["input_sha256"]
                 self.accessions[digest].add(accession)
+        self.ec_alias = dict(db.execute("""SELECT ec,canonical_ec FROM ec_alias
+                                            WHERE reason IN ('current','transferred')"""))
         self.pairs = {(e, rid): (bool(inherit), kind, result)
                       for e, rid, inherit, kind, result in db.execute(
                           "SELECT ec,reaction_id,inherited_only,kind,result FROM annotation_pair")}
@@ -326,7 +328,7 @@ def _roles(folder, sequences, expected, report, designs, links):
     return result
 
 
-def run(root, prepared, scored, output, work=None):
+def run(root, prepared, scored, output, work=None, *, rank_activities=False):
     from .ec_benchmark_report import _verify_inputs
     from .ec_handoff import _targets
 
@@ -385,6 +387,11 @@ def run(root, prepared, scored, output, work=None):
         stage.mkdir()
         write_table(stage / "reaction_annotations.tsv", _FIELDS, rows)
         write_table(stage / "reaction_scope.tsv", _SCOPE_FIELDS, traces)
+        if rank_activities:
+            from .reaction_ranking import _FIELDS as rank_fields, rank_scope
+            ranking = rank_scope(catalogue, targets, table(prepared / "plmsearch_ec_hits.tsv"),
+                                 traces, _SCOPE_FIELDS)
+            write_table(stage / "reaction_ranking.tsv", rank_fields, ranking)
         no_leaf = passed - {(v[0], v[2]) for v in traces}
         reasons = defaultdict(set)
         for v in routes:
@@ -399,6 +406,8 @@ def run(root, prepared, scored, output, work=None):
                     assignments=len(rows), decisions=dict(Counter(v[5] for v in rows)),
                     passed_gene_ec=len(passed), no_leaf_gene_ec=len(no_leaf),
                     sha256={p.name: file_digest(p) for p in stage.iterdir()})
+        if rank_activities:
+            meta["rank_method"] = "external-plm-frequency-v1"
         (stage / "report.json").write_text(json.dumps(meta, sort_keys=True, indent=2))
         stage.rename(output)
     return meta
@@ -408,7 +417,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--resource-root", type=Path, default=Path("."))
     parser.add_argument("--work-dir", type=Path, help="Original work directory for archived preparation")
+    parser.add_argument("--rank-activities", action="store_true",
+                        help="Compare external references within each EC; does not change decisions")
     for name in ("prepared-dir", "scored-dir", "output-dir"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
-    print(json.dumps(run(args.resource_root, args.prepared_dir, args.scored_dir, args.output_dir, args.work_dir)))
+    print(json.dumps(run(args.resource_root, args.prepared_dir, args.scored_dir, args.output_dir,
+                         args.work_dir, rank_activities=args.rank_activities)))
