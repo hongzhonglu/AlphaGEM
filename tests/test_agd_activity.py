@@ -45,7 +45,7 @@ def test_same_ec_does_not_share_activities_or_skip_prescore(tmp_path):
         list(_select(db, calls, dict(seq, g="MC"), path, False))
 
 
-def test_scope_is_per_gene_in_mapping_cache(tmp_path):
+def test_off_index_activity_equation_never_bypasses_mapping(tmp_path):
     db = sqlite3.connect(":memory:")
     db.executescript("""
         ATTACH DATABASE ':memory:' AS agd;
@@ -58,13 +58,11 @@ def test_scope_is_per_gene_in_mapping_cache(tmp_path):
     """)
     ec = "1.1.1.1"
     passed = [dict(gene_id=g, ec=ec, score=.4, sources=["clean","deepec"]) for g in "gh"]
-    rows, terms, missing = _map(db, passed, dict(g="MA", h="MG"), tmp_path,
-                                additions={("g", ec): [("r", "sequence_match", "retrieved")]})
-    assert rows == [dict(gene_id="g", reaction_id="r", ecs=[ec])]
-    assert terms["r"][0]["coefficient"] == "-1"
-    assert missing == {"no_specific_equation": 1}
+    rows, terms, missing = _map(db, passed, dict(g="MA", h="MG"), tmp_path)
+    assert rows == [] and terms == {}
+    assert missing == {"no_specific_equation": 2}
     with (tmp_path / "ec_reaction_mapping.tsv").open() as f:
-        assert list(csv.DictReader(f, delimiter="\t"))[-1]["reaction_id"] == ""
+        assert [r["reaction_id"] for r in csv.DictReader(f, delimiter="\t")] == ["", ""]
 
 
 def test_activity_aliases_join_before_choosing_the_best_hit(tmp_path):

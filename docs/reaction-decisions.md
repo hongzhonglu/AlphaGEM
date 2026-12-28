@@ -1,20 +1,21 @@
-# Verifying a concrete catalytic activity
+# Offline audit of a cited catalytic activity
 
 This optional R36 check answers one question: does the submitted sequence
 have a cited catalytic activity for this leaf equation retrieved via a passing EC?
 An EC used to find a reaction is not necessarily an EC reported for that reaction.
-It runs after [EC preparation](ec-handoff.md) and
-[NC650 research scoring](ezs650-research.md). The homology workflow and
-the default CLI are unchanged. The research scorer is still usable alone.
+Run this separately after [EC preparation](ec-handoff.md) and
+[NC650 research scoring](ezs650-research.md). The scoring CLI no longer
+accepts `--verify-activities` or `--rank-activities`. Neither target citations
+nor citation-derived priorities or ranks are inputs to inference.
 
 ## Resources and commands
 
 Install the paired AGD R36 master and EC index, Swiss-Prot 2026_04 EC and
 PLMSearch reference, [DIAMOND refresh index](ec-refresh.md),
-[KO table](ec-prescore.md#eggnog-ko-supplement), [activity supplement](agd-activity.md)
+[KO table](ec-prescore.md#eggnog-ko-supplement)
 and [NC650 resources](ezs-nc650-stage.md#resources). Build the additional
 read-only catalogue once using the same pinned UniProt activity download
-as the activity supplement, Rhea 143 audit and KEGG crosswalk. The resource
+as the [historical supplement](agd-activity.md), Rhea 143 audit and KEGG crosswalk. The resource
 root can be another checkout containing the assets. Keep the pinned
 `data_available/ec_reference/uniprot_2026_04/source.tsv.gz` at runtime:
 records with partial ECs can disprove a unique sequence match even though
@@ -23,9 +24,6 @@ they are absent from the search index.
 ```bash
 conda run -n AlphaGEM python -m src.reaction_evidence_build \
     --resource-root . --activities activities.tsv.gz
-conda run -n AlphaGEM python AlphaGEM.py --annotation-backend agd --ez-stage \
-    --ez-model nc650-research --verify-activities --resource-root . \
-    --fasta proteins.faa --device cuda --output-dir working/activity-run
 ```
 
 The builder creates `data_available/agd/AGD-v2.7-R36/specificity/` with
@@ -36,13 +34,9 @@ A prior source cross-reference cannot bypass live verification. Never
 replace the AGD master with this catalogue. Incompatible releases or changed
 files require a coordinated rebuild and review of the pinned checksums.
 
-Replace `--fasta` with `--work-dir working/<archive>` to use an existing
-worklist or `--prepared-dir <prepared>` to use a verified FASTA handoff
-containing its own `target/`. For an archived handoff without `target/`,
-score first without `--verify-activities`, then bind the original work
-directory as below. This second command reuses existing scores without
-running the four EC tools or NC650 again. Omit `--work-dir` if the prepared
-directory already contains `target/`.
+Bind a completed research score bundle to its original preparation and work
+directory. This reuses existing scores without running the four EC tools or
+NC650 again. Omit `--work-dir` if the preparation already contains `target/`.
 
 ```bash
 conda run -n AlphaGEM python -m src.reaction_decisions \
@@ -51,7 +45,13 @@ conda run -n AlphaGEM python -m src.reaction_decisions \
     --output-dir working/verified
 ```
 
-Use a fresh output directory. Explicit replay targets, self-exclusion
+Use a fresh output directory outside all three inputs. Previously scored
+bundles containing a bound `activity_evidence.tsv` are readable for historical
+audit. Their candidate sets may depend on the target citations and must not
+be used for independent validation. For new inference, [prepare again from
+the work directory](ezs-nc650-stage.md).
+
+Explicit replay targets, self-exclusion
 benchmarks and strict-side NC650 scores are incompatible. Missing original
 eggNOG records for a nonempty cohort, inconsistent EC votes, absent scores
 for a retained equation, wrong checkpoints or mismatched chemical inputs
@@ -76,7 +76,7 @@ stop publication. An empty but verified worklist is valid.
    compatible partial labels may retrieve the equation. Require that EC
    to pass, no conflicting explicit activity for that equation and a
    strict, open, EZ-ready metabolic leaf linked to an existing flux record.
-   The path must be retrieved and non-inherited or an exact supplement
+   The path must be retrieved and non-inherited or, in an archived run, an exact supplement
    matching the same accession, Rhea master, publication set and lookup
    basis. A transfer alone cannot qualify. Accept the **reaction only**;
    this never creates an EC association in AGD or a model insertion.
@@ -95,10 +95,10 @@ stop publication. An empty but verified worklist is valid.
    keep the entire group in view. This flag never filters the output or
    changes the decision.
 
-Read `annotations/` in integrated mode or the output directory in standalone mode:
+Read the separate audit output directory:
 
 - `reaction_annotations.tsv`: one accept/reject per gene and leaf.
-  **Migration from v1:** `annotation=accept` identifies a cited activity.
+  Every row has `model_action=no_write`. An `annotation=accept` identifies a cited activity.
   Use nonempty `accepted_ec` for explicit EC claims. With
   `reason=cited_reaction_only`, the Rhea master and PMIDs support the reaction,
   `accepted_ec` is empty and `model_action=no_write`. The `ecs` column lists
@@ -110,7 +110,8 @@ Read `annotations/` in integrated mode or the output directory in standalone mod
   sequence hashes, accession, direct citations and separate lookup citations.
 - `unmapped_ec.tsv`: passing gene–EC groups without a leaf and their route
   or hierarchy exclusions. Below-gate calls stay in `function_scores.tsv`.
-- `report.json`: schema `reaction-annotations-v2`, cohort counts, file
+- `report.json`: schema `reaction-annotations-v3`, `purpose=audit_only`,
+  `model_write=false`, `legacy_activity_input`, cohort counts, file
   fingerprints and separate counts for `accepted_with_explicit_ec` and
   `accepted_reaction_only`. Their sum is the number of accepted pairs.
 
@@ -123,9 +124,8 @@ the basis of this verifier.
 
 ## Compare external references
 
-Add `--rank-activities` to either command above that verifies activities.
-The integrated command requires both `--verify-activities` and
-`--ez-model nc650-research`. A completed score bundle needs no new inference:
+Add `--rank-activities` to the offline audit only. A completed score bundle
+needs no new inference:
 
 ```bash
 conda run -n AlphaGEM python -m src.reaction_decisions \

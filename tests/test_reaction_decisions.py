@@ -39,7 +39,7 @@ def decision(cat, gene="ref", seq=SEQ, ecs=(EC,), proofs=None):
 def test_multi_ec_exact_proof_does_not_cross_ec_or_authorize_insertion():
     row, scope = decision(catalogue(), ecs=(EC, OTHER))
     assert row["annotation"] == "accept" and row["accepted_ec"] == EC
-    assert row["pmids"] == "123;234" and row["model_action"] == "require_model_evidence"
+    assert row["pmids"] == "123;234" and row["model_action"] == "no_write"
     assert [r["reason"] for r in scope] == ["direct_activity", "no_matching_explicit_ec"]
     assert decision(catalogue(), ecs=(OTHER,))[0]["annotation"] == "reject"
 
@@ -202,16 +202,10 @@ def test_cli_rejects_incompatible_controls_before_loading_weights(tmp_path, mode
     assert not out.exists()
 
 
-def test_failed_verification_does_not_publish_scores(tmp_path, monkeypatch):
-    from src import ezs650_ensemble, ezs650_research
+def test_retired_integrated_verification_never_loads_weights(tmp_path, monkeypatch, capsys):
+    from src import ezs650_ensemble
 
-    def refuse(root, prepared, stage, annotations, work, *, rank_activities=False):
-        assert stage.exists() and annotations.parent == stage
-        raise ValueError("Missing citations index")
-
-    monkeypatch.setattr(ezs650_ensemble, "load_ensemble", lambda *_: object())
-    monkeypatch.setattr(ezs650_research, "score_research", lambda *_: {})
-    monkeypatch.setattr(rxn, "run", refuse)
+    monkeypatch.setattr(ezs650_ensemble, "load_ensemble", lambda *_: pytest.fail("loaded weights"))
     out = tmp_path / "batch"
     (tmp_path / "prepared/target").mkdir(parents=True)
     with pytest.raises(SystemExit) as exc:
@@ -219,3 +213,16 @@ def test_failed_verification_does_not_publish_scores(tmp_path, monkeypatch):
                           "nc650-research", "--verify-activities", "--output-dir", str(out),
                           "--prepared-dir", str(tmp_path / "prepared")])
     assert exc.value.code == 2 and not out.exists()
+    assert "python -m src.reaction_decisions" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("destination", ["prepared", "scored", "work"])
+def test_offline_audit_cannot_publish_under_inputs(tmp_path, destination):
+    paths = [tmp_path / name for name in ("prepared", "scored", "work")]
+    prepared, scored, work = paths
+    for folder in paths:
+        folder.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(tmp_path / destination)
+    with pytest.raises(ValueError, match="outside"):
+        rxn.run(tmp_path, prepared, scored, alias / "annotations", work)

@@ -19,7 +19,7 @@ from tempfile import TemporaryDirectory
 from . import ec_handoff
 from .agd_routes import _FIELDS, _SIDES
 from .ec_specificity import content_digest, file_digest
-from .ezs650_inputs import read_inputs
+from .ezs650_inputs import read_inputs, reject_activity_file
 from .ezs650_pairs import PAIR_FIELDS as _PAIR_FIELDS, score_blocks as _score, write_table as _table
 from .ezs_nc_data import canonical_smiles, normalize_sequence
 
@@ -139,16 +139,11 @@ def run(args):
     out = args.output_dir.absolute()
     if os.path.lexists(out):
         raise FileExistsError(f"Use a new output directory: {out}")
-    verify = getattr(args, "verify_activities", False)
-    rank = getattr(args, "rank_activities", False)
-    if rank and not verify:
-        raise ValueError("--rank-activities requires --verify-activities")
-    if verify:
-        if args.ez_model != "nc650-research" or args.research_targets or args.exclude_self:
-            raise ValueError("--verify-activities needs nc650-research with a full production EC handoff")
-        if args.prepared_dir and not (args.prepared_dir / "target").is_dir():
-            raise ValueError("Archived preparation lacks target/. Score without --verify-activities, "
-                             "then run python -m src.reaction_decisions with the original --work-dir")
+    if getattr(args, "verify_activities", False) or getattr(args, "rank_activities", False):
+        raise ValueError("--verify-activities and --rank-activities are retired from inference. "
+                         "Use python -m src.reaction_decisions for offline audit only.")
+    if args.prepared_dir:
+        reject_activity_file(args.prepared_dir)
     if args.prepared_dir and (args.index or args.ec_reference or args.exclude_self):
         raise ValueError("Cannot change search or index options for a prepared handoff")
     if args.research_targets and (args.ez_model != "nc650-research" or args.ec_reference or args.exclude_self):
@@ -173,11 +168,6 @@ def run(args):
                                     args.index, args.research_targets)
         else:
             report = score_prepared(directory, stage, ensemble, cache, resources)
-        if verify:
-            from .reaction_decisions import run as verify_activities
-            decisions = verify_activities(root, directory, stage, stage / "annotations", args.work_dir,
-                                          rank_activities=rank)
-            report = dict(report, annotations=decisions)
         stage.rename(out)
     return report
 
@@ -188,10 +178,9 @@ def main(argv=None):
     parser.add_argument("--ez-stage", action="store_true", required=True)
     parser.add_argument("--ez-model", choices=["nc650", "nc650-research"], required=True)
     ec_handoff.add_input_arguments(parser, allow_prepared=True, allow_targets=True)
-    parser.add_argument("--verify-activities", action="store_true",
-                        help="Verify cited full-sequence activities after nc650-research (no model edits)")
-    parser.add_argument("--rank-activities", action="store_true",
-                        help="Include within-EC reference ranks in --verify-activities output")
+    # Keep only a migration error for archived command lines.
+    parser.add_argument("--verify-activities", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--rank-activities", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--nc650-model-dir", type=Path, help="Root with fold0..3/enhanced/model.pt")
     parser.add_argument("--nc650-cache", type=Path, help="Shared ESM-2/GROVER feature cache")
     parser.add_argument("--nc650-resources", type=Path, help="Zenodo 17981381 resource directory")

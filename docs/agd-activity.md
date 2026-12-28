@@ -1,8 +1,9 @@
-# R36 experimental activity supplement
+# Historical R36 experimental activity supplement
 
-Build this companion SQLite file once for new R36 handoffs. It leaves the
-published master and ec.sqlite intact. A prebuilt file from the same release
-can be used offline. Earlier prepared bundles remain replayable as recorded.
+This optional companion file documents how older R36 preparations were
+augmented. Current preparation and scoring do not use it. The historical
+evidence is readable by the [offline audit](reaction-decisions.md) only.
+Do not use these augmented candidate sets for independent validation.
 The builder needs the pinned Swiss-Prot 2026_04 protein catalogue including
 source.tsv.gz, Rhea 143 audit + reviewed crosswalk, and the following
 [UniProt catalytic activity stream](https://rest.uniprot.org/uniprotkb/stream?compressed=true&fields=accession%2Ccc_catalytic_activity&format=tsv&query=%28reviewed%3Atrue%29%20AND%20%28ec%3A%2A%29) (save as activities.tsv.gz).
@@ -27,7 +28,7 @@ first; otherwise use a protein's sole complete EC as a **search key** only
 when any other labels are compatible prefixes. Conflicts and multiple ECs
 without an explicit clause stay queryable by accession with an empty key.
 
-The adapter verifies the master, index, leaf policy, reference and logical
+The historical adapter verifies the master, index, leaf policy, reference and logical
 record digest. A passing EC (at least 0.4) and a PLM hit for that EC above
 0.9 are both required. Prefer identical full sequence and matching accession,
 otherwise the highest scoring reference(s); do not skip a closer protein

@@ -114,7 +114,8 @@ def main(args):
         print("Missing pairs", len(extra), "reused", len(pending)-len(extra), flush=True)
         rows = _score(extra, ensemble, args.assets / "nc650", args.assets / "zenodo-17981381")
         _table(dest / "extra.tsv", _PAIR_FIELDS, rows)
-        audit = dict(model=ensemble.metadata, forms=forms, archives=logs, extra=len(extra),
+        audit = dict(purpose="audit_only",
+                     model=ensemble.metadata, forms=forms, archives=logs, extra=len(extra),
                      model_write=False, direction_inferred=False,
                      sha256={n: file_digest(dest / n) for n in ("edges.jsonl", "extra.tsv")})
         (dest / "manifest.json").write_text(json.dumps(audit, indent=2))

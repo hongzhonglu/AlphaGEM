@@ -23,6 +23,12 @@ At the inclusive 0.4 cutoff the reader joins the **entire** EC scope in
 `ec_specific`, without consulting a Rhea parent or assigning a substrate
 direction. Input and resource errors stop publication.
 
+In R36 both the mapping ledger and the side routes use only the paired
+`annotation_pair` index for each passing EC. All proteins with the same
+passing EC have access to the same equations for that EC. Preparation does
+not query `activity.sqlite`, citations or rankings. Historical handoffs
+that included a protein-specific supplement are [audit-only](reaction-decisions.md).
+
 Alternatively supply `--index /path/to/AGD-v2.7-R6/ec.sqlite` with the
 [R6 master and manifest](agd-formula.md#r6-annotation-catalogue) alongside it.
 The mapping ledger then includes the whole EC evidence scope in

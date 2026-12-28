@@ -95,3 +95,15 @@ def test_empty_handoff_is_explicit_and_output_cannot_be_reused(tmp_path, monkeyp
     result = json.loads((out / "nc650_report.json").read_text())
     assert result["status"] == "nothing_to_score" and result["inference_run"] is False
     assert _cli(monkeypatch, out, "--prepared-dir", "inputs") == 2
+
+
+@pytest.mark.parametrize("model", ["nc650", "nc650-research"])
+def test_legacy_preparation_rejected_before_model_loading(tmp_path, monkeypatch, capsys, model):
+    monkeypatch.setattr(ensemble, "load_ensemble", lambda *_: pytest.fail("loaded weights"))
+    (tmp_path / "activity_evidence.tsv").write_text("gene_id\tec\n")
+    out = tmp_path / "result"
+    with pytest.raises(SystemExit) as exc:
+        stage.main(["--annotation-backend", "agd", "--ez-stage", "--ez-model", model,
+                    "--prepared-dir", str(tmp_path), "--output-dir", str(out)])
+    assert exc.value.code == 2 and "offline audit" in capsys.readouterr().err
+    assert not out.exists()

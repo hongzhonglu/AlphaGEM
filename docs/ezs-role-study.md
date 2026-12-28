@@ -4,6 +4,8 @@ Run from the branch based on #68 in the AlphaGEM environment. These scripts comp
 aggregation strategies without changing the production stage, annotating genes, inferring
 direction or writing a model. They require an existing R36 handoff directory per archive
 and its matched prior NC650 score directory. Use new output directories.
+Because this replay computes additional scores, it accepts only handoffs
+without the historical activity supplement. Its manifest is `audit_only`.
 
 ```bash
 conda run -n AlphaGEM python -m scripts.ezs_role_replay \
