@@ -163,7 +163,7 @@ def _plm(summary, hits, targets, run, external):
         identical[key] += int(row["identical"])
         if (external is not None and score > 0.9 and gene_id(ref) != key[0]
                 and all(row[f] == "0" for f in ("identical", *flags))):
-            external[key] += 1
+            external[key].add(gene_id(ref))
     for key, (score, count) in mappings.items():
         if len(references[key]) != count or maximum[key] != score:
             raise ValueError(f"PLMSearch aggregate disagrees with raw hits: {key}")
@@ -224,7 +224,7 @@ def _record_votes(stage, files, targets, run, normalize, counts, refresh_index):
     # Cache only within this run: normalizers are bound to an individual release.
     canonical = lru_cache(maxsize=None)(lambda raw: _canonical(raw, normalize))
     votes = defaultdict(set)
-    external = Counter() if "ko" in files else None
+    external = defaultdict(set) if "ko" in files else None
     direct = set()
     with (stage / "protein_ec_evidence.tsv").open("x", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
@@ -246,8 +246,16 @@ def _record_votes(stage, files, targets, run, normalize, counts, refresh_index):
             counts["evidence"][status] += 1
             writer.writerow((gene, source, raw, ec, reason, score, status, weight, release, nref, identical))
         if external is not None:
+            # Keep the raw PLM audit intact, but join KO support on the same
+            # canonical key as the votes. One accession can carry both labels.
+            by_ec = defaultdict(set)
+            for (gene, raw), refs in external.items():
+                ec, _, status = canonical(raw)
+                if status == "counted":
+                    by_ec[gene, ec].update(refs)
+            support = Counter({k: len(refs) for k, refs in by_ec.items()})
             counts["ko"] = Counter()
-            calls = ko_calls(files, targets, canonical, direct, external,
+            calls = ko_calls(files, targets, canonical, direct, support,
                              stage / "eggnog_ko.tsv", counts["ko"])
             for gene, ec, ko, hits in calls:
                 tools = votes[gene, ec]

@@ -14,24 +14,34 @@ INDEX = Path("data_available/agd/AGD-v2.7-R36/activity.sqlite")
 _DIGEST = "6f1557caac84704f9a3c3302fed3eefaff5d1c2e43cefa32dc9b8218fb59416b"
 
 
-def _references(hits, allowed, exclude_self):
+def verified_ec_aliases(db):
+    """Translate only unambiguous, verified R36 labels for activity lookups."""
+    return dict(db.execute("""SELECT ec,canonical_ec FROM ec_alias
+                              WHERE reason IN ('current','transferred')
+                                AND canonical_ec IS NOT NULL"""))
+
+
+def _references(hits, allowed, exclude_self, *, aliases=None):
     refs = defaultdict(dict)
     with hits.open(encoding="utf-8-sig", newline="") as stream:
         for row in csv.DictReader(stream, delimiter="\t", strict=True):
-            key = row["gene_id"], row["ec"]
+            ec = row["ec"] if aliases is None else aliases.get(row["ec"])
+            key = row["gene_id"], ec
             if key not in allowed or float(row["score"]) <= 0.9:
                 continue
             exact = row["identical"] == "1"
             same = row["same_accession"] == "1" or row["same_model_input"] == "1"
             if (same and not exact) or (exclude_self and (exact or same)):
                 continue
-            refs[key][row["reference_id"]] = (exact, float(row["score"]))
+            value = exact, float(row["score"])
+            if refs[key].setdefault(row["reference_id"], value) != value:
+                raise ValueError("Conflicting PLMSearch hits for the same reference and EC")
     return refs
 
 
-def _select(con, passed, sequences, hits, exclude_self):
+def _select(con, passed, sequences, hits, exclude_self, *, aliases=None):
     allowed = {(p["gene_id"], p["ec"]) for p in passed if p["score"] >= THRESHOLD}
-    refs = _references(hits, allowed, exclude_self)
+    refs = _references(hits, allowed, exclude_self, aliases=aliases)
     for (gene, ec), candidates in sorted(refs.items()):
         seq = sha256(sequences[gene].encode()).hexdigest()
         # Restrict to the closest reference(s), even if more distant proteins
@@ -69,7 +79,8 @@ def supplement(db, path, index_sha256, reference, passed, sequences, directory, 
             writer = csv.writer(out, delimiter="\t", lineterminator="\n")
             writer.writerow(("gene_id", "ec", "reaction_id", "mode", "reference_id", "rhea_master",
                              "pubmed", "lookup_basis", "result", "plm_score"))
-            for row in _select(con, passed, sequences, hits, exclude_self):
+            for row in _select(con, passed, sequences, hits, exclude_self,
+                               aliases=verified_ec_aliases(db)):
                 gene, ec, rid, mode, _, master, _, basis, result, _ = row
                 if leaf.reason(rid, master):
                     raise ValueError("Unexpected generic activity")

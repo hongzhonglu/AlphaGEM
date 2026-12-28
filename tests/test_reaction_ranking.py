@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from src import ezs650_stage
+from src.ec_refresh import _input_digest
 from src.reaction_ranking import _FIELDS, external_references, rank_group, rank_scope
 
 EC = "1.1.1.1"
@@ -67,6 +68,26 @@ def test_ec_transfer_applies_only_to_canonical_path():
         rank([hit, dict(hit, score="0.99")])
     with pytest.raises(ValueError, match="release or similarity"):
         rank([dict(hit, score="nan")])
+
+
+def test_preloaded_references_can_narrow_but_never_bypass_eligibility():
+    cat = catalogue()
+    fields = ("gene_id", "ec", "reaction_id", "inherited", "egg", "diamond", "reason")
+    scope = [("g", EC, "r1", False, False, 0, "no_target_activity")]
+    refs = {EC: {"sa": {"r1"}}}
+
+    def rank(targets, cache):
+        return list(rank_scope(cat, targets, [], scope, fields, references=cache))
+
+    assert rank({"g": "MG"}, refs)[0][3] == 1
+    assert rank({"g": "MG"}, {})[0][3] is None
+    with pytest.raises(ValueError, match="Ineligible cached"):
+        rank({"g": "MG", "a_alias": "MW"}, refs)
+    with pytest.raises(ValueError, match="Ineligible cached"):
+        rank({"g": "MG"}, {EC: {"sa": {"r2"}}})
+    cat.prefix["sa"] = _input_digest("M" * 1022 + "A")
+    with pytest.raises(ValueError, match="Ineligible cached"):
+        rank({"g": "M" * 1022 + "B"}, refs)
 
 
 def test_rank_requires_verified_annotation_worklist(tmp_path, capsys):

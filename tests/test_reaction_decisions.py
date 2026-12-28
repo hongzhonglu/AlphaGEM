@@ -19,6 +19,7 @@ def catalogue(*, kind="open", inherited=False, basis="activity_ec", owners=("ref
     cat.by_id = {"ref": [ref]}
     cat.registered = {*owners, "other_ref"}
     cat.by_sequence = {DIGEST: [ref]}
+    cat.ec_alias = {EC: EC, OTHER: OTHER}
     cat.pairs = {(ec, "r"): (inherited, kind, "retrieved") for ec in (EC, OTHER)}
     cat.leaf = SimpleNamespace(reason=lambda rid: "generic" if rid == "parent" else "")
     return cat
@@ -81,6 +82,17 @@ def test_transfer_support_has_no_double_count_and_respects_exclusions(tmp_path):
     assert not cat.supports(*args, {"ref"}, set(), set())
     assert not cat.supports(*args, set(), {"input"}, set())
     assert not cat.supports(*args, set(), set(), {"234"})
+
+
+def test_transfer_uses_canonical_ec_and_blocks_all_sequence_aliases(tmp_path):
+    cat = catalogue(owners=("ref", "alias"))
+    cat.ec_alias["1.1.1.9"] = EC
+    plm = tmp_path / "hits.tsv"
+    plm.write_text("gene_id\treference_id\tec\tscore\ng\tref\t1.1.1.9\t0.95\n")
+    args = ({"g": "MG"}, plm, {"g": {DIGEST: 52}})
+    votes = cat.supports(*args, set(), set(), set())
+    assert votes["g", EC, "r"]["plm"] == {DIGEST}
+    assert not cat.supports(*args, {"alias"}, set(), set())
 
 
 def test_unresolved_scope_stays_visible_and_non_leaf_is_invalid():
