@@ -97,3 +97,49 @@ No result in these files is an insertion request. Reuse or insertion still
 requires [independent model evidence](agd-insertion.md) for the exact equation,
 Boolean GPR, compartment and bounds. Do not delete an existing reaction on
 the basis of this verifier.
+
+## Compare external references
+
+Add `--rank-activities` to either command above that verifies activities.
+The integrated command requires both `--verify-activities` and
+`--ez-model nc650-research`. A completed score bundle needs no new inference:
+
+```bash
+conda run -n AlphaGEM python -m src.reaction_decisions \
+    --resource-root . --prepared-dir working/scored/prepared \
+    --scored-dir working/scored --work-dir working/archive \
+    --rank-activities --output-dir working/ranked
+```
+
+The extra `reaction_ranking.tsv` has one row per gene, canonical EC and
+leaf in `reaction_scope.tsv`. It preserves the original annotation reason.
+Score only within the same complete EC, after resolving transferred EC
+numbers with the R36 registry. An external reference must explicitly cite
+that catalytic EC and map to a strict, open, non-inherited equation. Exclude
+worklist accessions (including sequence aliases) and identical PLMSearch
+inputs. Different accessions for one full sequence count once per equation.
+
+| Basis | Meaning |
+|---|---|
+| `nearest_plm` | Highest PLMSearch similarity strictly above 0.9, with the number of distinct supporting sequences breaking ties. |
+| `frequency_only` | No qualifying similarity hit. Use only the number of distinct supporting reference sequences, below all qualifying hits. |
+| `no_reference` | No qualifying external reference. Leave rank blank, including when the target itself has a direct citation. |
+
+`n_reference_sequences` is the number of external sequences for this EC
+and equation, not the number above the search cutoff. `best_references`
+contains the full-sequence digests tied at the best qualifying similarity.
+Zero in `best_plm` denotes no such hit. Equal keys share competition ranks
+(1, 1, 3); `top_ties` is the number at rank 1, or zero for an unranked group.
+DIAMOND and eggNOG support are shown for context. Neither the target's
+annotation nor an NC650 score breaks ties. Frequency is a database prior,
+not a probability that this protein catalyses the reaction.
+
+In a retrospective held-out test of 506 protein–EC groups, the EC-macro
+first-place citation recovery was 82.24%, compared with 81.36% for frequency
+alone. The paired 95% interval for the difference includes zero. This test
+fixed the EC and required at least two externally documented equations. It
+also excluded shared papers and matching organism identifiers or normalized
+species names between a target and its references. These additional
+benchmark exclusions do not apply to a normal FASTA run. Unlabelled
+alternatives are not experimental negatives. This ranking is opt-in and
+does not authorize adding a model reaction or excluding lower ranks.

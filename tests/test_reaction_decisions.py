@@ -137,7 +137,7 @@ def test_cli_rejects_incompatible_controls_before_loading_weights(tmp_path, mode
 def test_failed_verification_does_not_publish_scores(tmp_path, monkeypatch):
     from src import ezs650_ensemble, ezs650_research
 
-    def refuse(root, prepared, stage, annotations, work):
+    def refuse(root, prepared, stage, annotations, work, *, rank_activities=False):
         assert stage.exists() and annotations.parent == stage
         raise ValueError("Missing citations index")
 

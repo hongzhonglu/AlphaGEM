@@ -140,6 +140,9 @@ def run(args):
     if os.path.lexists(out):
         raise FileExistsError(f"Use a new output directory: {out}")
     verify = getattr(args, "verify_activities", False)
+    rank = getattr(args, "rank_activities", False)
+    if rank and not verify:
+        raise ValueError("--rank-activities requires --verify-activities")
     if verify:
         if args.ez_model != "nc650-research" or args.research_targets or args.exclude_self:
             raise ValueError("--verify-activities needs nc650-research with a full production EC handoff")
@@ -172,7 +175,8 @@ def run(args):
             report = score_prepared(directory, stage, ensemble, cache, resources)
         if verify:
             from .reaction_decisions import run as verify_activities
-            decisions = verify_activities(root, directory, stage, stage / "annotations", args.work_dir)
+            decisions = verify_activities(root, directory, stage, stage / "annotations", args.work_dir,
+                                          rank_activities=rank)
             report = dict(report, annotations=decisions)
         stage.rename(out)
     return report
@@ -186,6 +190,8 @@ def main(argv=None):
     ec_handoff.add_input_arguments(parser, allow_prepared=True, allow_targets=True)
     parser.add_argument("--verify-activities", action="store_true",
                         help="Verify cited full-sequence activities after nc650-research (no model edits)")
+    parser.add_argument("--rank-activities", action="store_true",
+                        help="Include within-EC reference ranks in --verify-activities output")
     parser.add_argument("--nc650-model-dir", type=Path, help="Root with fold0..3/enhanced/model.pt")
     parser.add_argument("--nc650-cache", type=Path, help="Shared ESM-2/GROVER feature cache")
     parser.add_argument("--nc650-resources", type=Path, help="Zenodo 17981381 resource directory")
