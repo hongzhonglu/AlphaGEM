@@ -197,10 +197,12 @@ Usage:
     and `--index` to a [resolved AGD write](docs/agd-insertion.md#check-new-assignments-with-ezspecificity)
     to require that evidence before inserting new reactions. The writer
     still requires independent GPR, site and interval evidence.
-    Two independent research models use a protein sequence and a specific
+    Independent research models use a protein sequence and a specific
     substrate SMILES without docking: the [150M baseline](docs/ezs-no-complex.md)
     and [NC650 with bidirectional residue–atom attention](docs/ezs-nc650.md).
-    Both support FASTA input. Their scores are not AGD insertion evidence.
+    Both support FASTA input. [Lite](docs/ezs-lite.md) also supports offline
+    binary evaluation on sequence and SMILES tables with a small region
+    attention head. Their scores are not AGD insertion evidence.
     Before EC preparation from FASTA or an archive with raw eggNOG records,
     [install the pinned KO–EC table](docs/ec-prescore.md#eggnog-ko-supplement).
     A unique KO with matching non-self PLMSearch evidence can supply the
