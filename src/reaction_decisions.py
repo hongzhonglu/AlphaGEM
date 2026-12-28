@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter, defaultdict
 import csv
+import gzip
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -13,6 +14,7 @@ from .agd_activity import verified_ec_aliases
 from .agd_leaf import load_leaf_policy
 from .agd_union_interface import open_handoff_index
 from .ec_refresh import DEFAULT_INDEX, _input_digest, _R36_SHA, _validate
+from .ec_reference import SOURCE_ROWS, SOURCE_SHA
 from .ec_specificity import SOURCE_WEIGHTS, content_digest, file_digest, gene_id
 from .ezs650_ensemble import CHECKPOINT_SHA256, _ORIGIN
 from .ezs650_inputs import read_inputs
@@ -118,6 +120,29 @@ def _align(index, sequences, tmp):
     return hits
 
 
+def _identities(path, by_sequence):
+    """Partial EC records are not search hits but can disprove uniqueness."""
+    prefix, registered = {}, set()
+    accessions = defaultdict(set)
+    fingerprint = sha256()
+    with gzip.open(path, "rb") as stream:
+        fingerprint.update(next(stream, b""))
+        for line in stream:
+            fingerprint.update(line)
+            accession, _, sequence = line.decode("ascii").rstrip().split("\t")
+            registered.add(accession)
+            digest = _seq(sequence)
+            if digest in by_sequence:
+                prefix[digest] = _input_digest(sequence)
+                accessions[digest].add(accession)
+    if len(registered) != SOURCE_ROWS or fingerprint.hexdigest() != SOURCE_SHA:
+        raise ValueError("Unexpected Swiss-Prot sequence ownership snapshot")
+    for digest, rows in by_sequence.items():
+        if not all(row["accession"] in accessions[digest] for row in rows):
+            raise ValueError("Cited accession and sequence disagree with Swiss-Prot")
+    return prefix, registered, accessions
+
+
 class Catalogue:
     def __init__(self, root, db):
         folder = root / CATALOGUE
@@ -136,15 +161,16 @@ class Catalogue:
         for r in table(folder / "activities.tsv"):
             self.by_sequence[r["sequence_sha256"]].append(r)
             self.by_id[r["accession"]].append(r)
-        self.prefix, self.registered = {}, set()
-        self.accessions = defaultdict(set)
-        for row in table(self.refresh / "labels.tsv"):
-            digest, accession = row["sequence_sha256"], row["accession"]
-            self.registered.add(accession)
-            if digest in self.by_sequence:
-                self.prefix[digest] = row["input_sha256"]
-                self.accessions[digest].add(accession)
+        self.prefix, self.registered, self.accessions = _identities(
+            self.refresh.parent / "source.tsv.gz", self.by_sequence)
         self.ec_alias = verified_ec_aliases(db)
+        # A supplemental path does not have an annotation_pair. Check the
+        # equation itself in the same frozen master, never the route name alone.
+        self.open_leaves = {rid for rid, in db.execute("""
+            SELECT id FROM agd.replay_equation
+            WHERE kind='open' AND partition='metabolic' AND strict_structure=1
+              AND ez_ready=1 AND flux_id IS NOT NULL AND flux_id!=''
+        """) if not self.leaf.reason(rid)}
         self.pairs = {(e, rid): (bool(inherit), kind, result)
                       for e, rid, inherit, kind, result in db.execute(
                           "SELECT ec,reaction_id,inherited_only,kind,result FROM annotation_pair")}
@@ -172,6 +198,42 @@ class Catalogue:
                 for ref in self.by_sequence.get(seq, ()):
                     count(gene, ref, "diamond")
         return proofs
+
+
+def read_activity(path):
+    """Keep provenance for each supplemental path, including tied references."""
+    activity = defaultdict(set)
+    for row in table(path):
+        key = row["gene_id"], row["ec"], row["reaction_id"]
+        record = (row["mode"], row["reference_id"], row["rhea_master"], row["pubmed"],
+                  row["lookup_basis"], row["result"])
+        if record in activity[key]:
+            raise ValueError(f"Repeated supplemental evidence: {key}")
+        activity[key].add(record)
+    return activity
+
+
+def _lookup_reason(key, records, direct, kind, inherited, result, activity, catalogue):
+    """A cited equation can be known even when the clause supplies no EC."""
+    if direct:
+        return "conflicting_activity_ec"
+    if inherited:
+        return "inherited_lookup_only"
+    if key[2] not in catalogue.open_leaves:
+        return "not_open_verified_equation"
+    if kind == "supplement":
+        # Bind the exact source, not just a key from someone else's transfer.
+        if not isinstance(activity, dict):
+            raise ValueError("Supplemental activity needs source records from read_activity()")
+        evidence = activity[key]
+        for ref in records:
+            expected = ("sequence_match", ref["accession"], ref["master"], ref["pmids"],
+                        "single_protein_ec", "retrieved")
+            if expected not in evidence:
+                return "supplement_not_exact"
+    elif kind != "open" or result != "retrieved":
+        return "not_open_verified_equation"
+    return "cited_reaction_only"
 
 
 def classify(catalogue, gene, seq, rid, ecs, activity, proofs, egg):
@@ -206,12 +268,12 @@ def classify(catalogue, gene, seq, rid, ecs, activity, proofs, egg):
         sources = proofs.get(key, {})
         plm, diamond = sources.get("plm", set()), sources.get("diamond", set())
         rn = rid in egg.get(gene, ())
-        if direct[ec] and kind == "open" and result == "retrieved" and not inherited:
+        if direct.get(ec) and kind == "open" and result == "retrieved" and not inherited:
             reason = "direct_activity" if accession == gene else "unique_sequence_activity"
-        elif direct[ec]:
+        elif direct.get(ec):
             reason = "not_open_verified_equation"
-        elif lookup[ec]:
-            reason = "protein_ec_lookup_only"
+        elif lookup.get(ec):
+            reason = _lookup_reason(key, lookup[ec], direct, kind, inherited, result, activity, catalogue)
         elif exact:
             reason = "no_matching_explicit_ec"
         elif inherited and not (plm or diamond or rn):
@@ -224,8 +286,8 @@ def classify(catalogue, gene, seq, rid, ecs, activity, proofs, egg):
                              reason=reason, plm=len(plm), diamond=len(diamond), egg=rn,
                              distinct_sequences=len(plm | diamond),
                              reference_sequences=";".join(sorted(plm | diamond)),
-                             reviewed_accession=accession if exact else "", direct_records=direct[ec],
-                             lookup_records=lookup[ec]))
+                             reviewed_accession=accession if exact else "", direct_records=direct.get(ec, []),
+                             lookup_records=lookup.get(ec, [])))
     return outcomes
 
 
@@ -255,14 +317,21 @@ def decide(catalogue, sequences, candidates, activity, proofs, egg, roles):
     for (g, r), detail in sorted(scoped.items()):
         accepted, masters, pmids = set(), set(), set()
         reasons = set()
+        accepted_reason = ""
         for item in detail:
             if (g, item["ec"]) not in groups:
                 item["priority"] = True
+            records = ()
             if item["reason"] in {"direct_activity", "unique_sequence_activity"}:
                 accepted.add(item["ec"])
-                for ref in item["direct_records"]:
-                    masters.add(ref["master"])
-                    pmids.update(ref["pmids"].split(";"))
+                records = item["direct_records"]
+            elif item["reason"] == "cited_reaction_only":
+                records = item["lookup_records"]
+            if records:
+                accepted_reason = item["reason"]
+            for ref in records:
+                masters.add(ref["master"])
+                pmids.update(ref["pmids"].split(";"))
             reasons.add(item["reason"])
             for column, key in (("citations", "direct_records"), ("lookup_citations", "lookup_records")):
                 item[column] = json.dumps(
@@ -270,9 +339,8 @@ def decide(catalogue, sequences, candidates, activity, proofs, egg, roles):
             traces.append(tuple(item[k] for k in _SCOPE_FIELDS))
         primary = any(v["priority"] for v in detail)
         rows.append((g, r, _seq(sequences[g]), ";".join(sorted(candidates[g, r])),
-                     ";".join(sorted(accepted)), "accept" if accepted else "reject",
-                     ("direct_activity" if "direct_activity" in reasons else "unique_sequence_activity")
-                     if accepted else ";".join(sorted(reasons)),
+                     ";".join(sorted(accepted)), "accept" if accepted_reason else "reject",
+                     accepted_reason or ";".join(sorted(reasons)),
                      ";".join(sorted(masters)), ";".join(sorted(pmids)), primary,
                      *roles[g, r], "require_model_evidence" if accepted else "no_write"))
     return rows, traces
@@ -368,8 +436,7 @@ def run(root, prepared, scored, output, work=None, *, rank_activities=False):
     all_pairs, _, _, links = _collect(routes, sequences, designs)
     candidates = {k: v for k, v in all_pairs.items() if not policy.reason(k[1])}
     roles = _roles(scored, sequences, candidates, nc, designs, links)
-    activity = {(r["gene_id"], r["ec"], r["reaction_id"])
-                for r in table(prepared / "activity_evidence.tsv")}
+    activity = read_activity(prepared / "activity_evidence.tsv")
     egg = {}
     if targets:
         raw = work / f"test{work.name}.emapper.annotations"
@@ -401,10 +468,12 @@ def run(root, prepared, scored, output, work=None, *, rank_activities=False):
                 reasons[key].add(policy.reason(v["reaction_id"]) if v["route"] in _ROUTES else v["route"])
         write_table(stage / "unmapped_ec.tsv", ("gene_id", "ec", "annotation", "reason"),
                     [(g, e, "reject", ";".join(sorted(reasons[g, e]))) for g, e in sorted(no_leaf)])
-        meta = dict(schema="reaction-annotations-v1", model_write=False,
+        meta = dict(schema="reaction-annotations-v2", model_write=False, swiss_source_sha256=SOURCE_SHA,
                     request_sha256=coverage["request_sha256"], catalogue_sha256=_MANIFEST,
                     nc650_report_sha256=file_digest(scored / "nc650_report.json"),
                     assignments=len(rows), decisions=dict(Counter(v[5] for v in rows)),
+                    accepted_with_explicit_ec=sum(bool(v[4]) for v in rows),
+                    accepted_reaction_only=sum(v[6] == "cited_reaction_only" for v in rows),
                     passed_gene_ec=len(passed), no_leaf_gene_ec=len(no_leaf),
                     sha256={p.name: file_digest(p) for p in stage.iterdir()})
         if rank_activities:

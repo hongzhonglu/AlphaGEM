@@ -1,4 +1,6 @@
 """The EC gate, a cited activity, and a model assignment are separate claims."""
+import gzip
+from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
@@ -20,6 +22,7 @@ def catalogue(*, kind="open", inherited=False, basis="activity_ec", owners=("ref
     cat.registered = {*owners, "other_ref"}
     cat.by_sequence = {DIGEST: [ref]}
     cat.ec_alias = {EC: EC, OTHER: OTHER}
+    cat.open_leaves = {"r"} if kind == "open" else set()
     cat.pairs = {(ec, "r"): (inherited, kind, "retrieved") for ec in (EC, OTHER)}
     cat.leaf = SimpleNamespace(reason=lambda rid: "generic" if rid == "parent" else "")
     return cat
@@ -49,8 +52,38 @@ def test_lookup_citation_keeps_inherited_record_visible_without_claiming_an_ec()
                              {key: (0.9, "", "") for key in keys})
     assert all(row[5] == "reject" and row[9] for row in rows)
     detail = next(dict(zip(rxn._SCOPE_FIELDS, v, strict=True)) for v in scope if v[1] == "r")
-    assert detail["reason"] == "protein_ec_lookup_only" and detail["citations"] == "{}"
+    assert detail["reason"] == "inherited_lookup_only" and detail["citations"] == "{}"
     assert "123" in detail["lookup_citations"]
+
+
+def test_cited_reaction_does_not_assert_a_missing_ec_or_authorize_model_use():
+    cat = catalogue(basis="single_protein_ec")
+    row, scope = decision(cat, gene="locus", ecs=(EC, OTHER))
+    assert (row["annotation"], row["reason"], row["master"], row["pmids"]) == (
+        "accept", "cited_reaction_only", "10001", "123;234")
+    assert row["accepted_ec"] == "" and row["model_action"] == "no_write"
+    assert scope[0]["citations"] == "{}" and scope[0]["reviewed_accession"] == "ref"
+    assert scope[1]["reason"] == "no_matching_explicit_ec"
+    assert decision(cat, ecs=(OTHER,))[0]["annotation"] == "reject"
+    cat.by_id["ref"].append(dict(cat.by_id["ref"][0], ec=OTHER, basis="activity_ec"))
+    assert decision(cat)[0]["reason"] == "conflicting_activity_ec"
+    assert decision(cat, ecs=(EC, OTHER))[0]["accepted_ec"] == OTHER
+
+
+def test_unique_owner_includes_partial_ec_aliases(tmp_path, monkeypatch):
+    cat = catalogue(basis="single_protein_ec")
+    raw = f"Entry\tEC number\tSequence\nref\t{EC}\t{SEQ}\npartial\t1.1.1.-\t{SEQ}\n".encode()
+    path = tmp_path / "source.tsv.gz"
+    path.write_bytes(gzip.compress(raw))
+    monkeypatch.setattr(rxn, "SOURCE_SHA", sha256(raw).hexdigest())
+    monkeypatch.setattr(rxn, "SOURCE_ROWS", 2)
+    cat.prefix, cat.registered, cat.accessions = rxn._identities(path, cat.by_sequence)
+    assert decision(cat, "locus")[0]["annotation"] == "reject"
+    assert decision(cat, "partial")[0]["annotation"] == "reject"
+    assert decision(cat, "ref")[0]["annotation"] == "accept"
+    path.write_bytes(gzip.compress(raw.replace(b"partial", b"alias")))
+    with pytest.raises(ValueError, match="ownership"):
+        rxn._identities(path, cat.by_sequence)
 
 
 def test_full_sequence_required_and_unknown_locus_needs_unique_accession():
@@ -61,6 +94,29 @@ def test_full_sequence_required_and_unknown_locus_needs_unique_accession():
     ambiguous = catalogue(owners=("ref", "second"))
     assert decision(ambiguous, gene="locus")[0]["annotation"] == "reject"
     assert decision(ambiguous, gene="ref")[0]["annotation"] == "accept"
+
+
+def test_supplement_must_prove_the_same_source_and_strict_open_leaf(tmp_path):
+    cat = catalogue(basis="single_protein_ec")
+    cat.pairs.clear()
+    path = tmp_path / "activity_evidence.tsv"
+    header = "gene_id\tec\treaction_id\tmode\treference_id\trhea_master\tpubmed\tlookup_basis\tresult\n"
+    line = f"ref\t{EC}\tr\tsequence_match\tref\t10001\t123;234\tsingle_protein_ec\tretrieved\n"
+
+    def check(record):
+        path.write_text(header + record)
+        rows, _ = rxn.decide(cat, {"ref": SEQ}, {("ref", "r"): {EC}}, rxn.read_activity(path),
+                             {}, {}, {("ref", "r"): ("", "", "")})
+        return dict(zip(rxn._FIELDS, rows[0], strict=True))
+
+    assert check(line)["reason"] == "cited_reaction_only"
+    for old, new in [("sequence_match", "reference_transfer"), ("123;234", "123"),
+                     ("10001", "10002"), ("retrieved", "non_strict_structure")]:
+        assert check(line.replace(old, new))["annotation"] == "reject"
+    with pytest.raises(ValueError, match="Repeated supplemental"):
+        check(line + line)
+    cat.open_leaves.clear()
+    assert check(line)["reason"] == "not_open_verified_equation"
 
 
 @pytest.mark.parametrize("params", [{"kind": "transport"}, {"kind": "closed"}, {"inherited": True}])
