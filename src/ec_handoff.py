@@ -33,14 +33,10 @@ def _targets(work):
     return targets
 
 
-def _equation(db, rid, *, activity=False):
-    query = ("""
-                 SELECT slot,mid,role,q,smiles FROM agd.acid_active_term t
-                 JOIN agd.acid_active_compound c ON t.mid=c.id
-                 WHERE equation_id=? ORDER BY slot""" if activity else """
-                 SELECT slot,metabolite_id,role,coefficient,smiles
-                 FROM term JOIN compound USING(metabolite_id)
-                 WHERE reaction_id=? ORDER BY slot""")
+def _equation(db, rid):
+    query = """SELECT slot,metabolite_id,role,coefficient,smiles
+               FROM term JOIN compound USING(metabolite_id)
+               WHERE reaction_id=? ORDER BY slot"""
     terms = [dict(slot=slot, metabolite_id=mid, role=role, coefficient=q, smiles=graph)
              for slot, mid, role, q, graph in db.execute(query, (rid,))]
     if not terms or any(not t["smiles"] for t in terms):
@@ -48,14 +44,13 @@ def _equation(db, rid, *, activity=False):
     return terms
 
 
-def _map(db, passed, targets, directory, *, additions=None):
+def _map(db, passed, targets, directory):
     """One concrete request per gene × reaction; independent passing ECs stay distinct."""
     from .agd_union_interface import _APP_ID
 
     equations, links, options = {}, defaultdict(list), {}
     reasons = Counter()
     union = db.execute("PRAGMA application_id").fetchone()[0] == _APP_ID
-    additions = additions or {}
     mapping = directory / "ec_reaction_mapping.tsv"
     with mapping.open("x", newline="", encoding="utf-8") as out:
         writer = csv.writer(out, delimiter="\t", lineterminator="\n")
@@ -69,8 +64,7 @@ def _map(db, passed, targets, directory, *, additions=None):
                          "SELECT reaction_id,basis,'retrieved' FROM ec_specific")
                 options[ec] = db.execute(query + " WHERE ec=? ORDER BY reaction_id", (ec,)).fetchall()
             base = [gene, ec, row["score"], ";".join(row["sources"])]
-            extra = additions.get((gene, ec), [])
-            pairs = options[ec] + extra
+            pairs = options[ec]
             if not pairs:
                 gap = None if union else db.execute("SELECT reason FROM ec_gap WHERE ec=?", (ec,)).fetchone()
                 reason = gap[0] if gap else "no_specific_equation"
@@ -85,7 +79,7 @@ def _map(db, passed, targets, directory, *, additions=None):
                 if status != "retrieved":
                     continue
                 if rid not in equations:
-                    equations[rid] = _equation(db, rid, activity=(rid, basis, status) in extra)
+                    equations[rid] = _equation(db, rid)
                 links[gene, rid].append(ec)
     pairs = [dict(gene_id=g, reaction_id=r, ecs=sorted(ecs))
              for (g, r), ecs in sorted(links.items())]
@@ -132,12 +126,8 @@ def prepare_archive(work, db, reference, output, *, index_sha256, resource_root=
         for file in search.iterdir():
             file.rename(result / file.name)
         scores = json.loads((result / "report.json").read_text())
-        additions, activity = {}, {}
-        if meta.get("release") == _UNLABELLED:
-            from .agd_activity import INDEX, supplement
-            additions, activity = supplement(db, Path(resource_root) / INDEX, index_sha256,
-                                             reference, passed, targets, result, exclude_self)
-        rows, equations, missing = _map(db, passed, targets, result, additions=additions)
+        # Candidate membership is defined by the EC index, never by target citations.
+        rows, equations, missing = _map(db, passed, targets, result)
         genes = sorted({row["gene_id"] for row in rows})
         # Hash the logical evidence, not Excel ZIP timestamps or temporary input paths.
         scoring = {k: scores[k] for k in ("schema", "threshold", "weights", "clean_strict_threshold")}
@@ -146,8 +136,6 @@ def prepare_archive(work, db, reference, output, *, index_sha256, resource_root=
         inputs = dict(index_sha256=index_sha256, agd_sha256=meta["agd_sha256"],
             search_sha256=content_digest(plm), prescore_sha256=content_digest(scoring),
             mapping_sha256=file_digest(result / "ec_reaction_mapping.tsv"))
-        if activity:
-            inputs["activity"] = activity
         request = dict(schema="agd-ec-handoff-v1", inputs=inputs,
                        sequences={gene: targets[gene] for gene in genes},
                        reactions=equations, assignments=rows)
@@ -166,7 +154,7 @@ def prepare_archive(work, db, reference, output, *, index_sha256, resource_root=
                       distinct_mapped_ec=len({ec for row in rows for ec in row["ecs"]}))
         if meta.get("release") == _UNLABELLED:
             from .agd_routes import write_routes
-            report["routes"] = write_routes(db, passed, targets, result, additions=additions)
+            report["routes"] = write_routes(db, passed, targets, result)
         _write(result / "coverage_report.json", report)
         result.rename(output)
     return report

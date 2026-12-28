@@ -102,5 +102,6 @@ audit ledger, run `python -m scripts.build_agd_leaf_sources --resource-root .
 The pair mean is a descriptive statistic. It cannot establish catalysis
 or admit a reaction into a metabolic model. The original `--ez-model nc650`
 retains its strict side and length rules.
-For independent verification against a cited activity with the same
-sequence and explicit EC, see [reaction decisions](reaction-decisions.md).
+Citation lookup and reference rankings are available only as a separate
+[offline audit](reaction-decisions.md) of completed scores. Older handoffs
+with activity supplements require [re-preparation](ezs-nc650-stage.md).

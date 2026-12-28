@@ -218,16 +218,10 @@ Usage:
     appear in `nc650_reactions.tsv`; see `nc650_excluded.tsv` for the rest.
     [Evaluation](docs/ezs-role-study.md) uses the same rule for predictions,
     legacy annotations and reference labels.
-    With a full R36 handoff, add [`--verify-activities`](docs/reaction-decisions.md)
-    to `--ez-model nc650-research` for a sequence-specific decision per leaf.
-    In `reaction-annotations-v2`, a cited reaction without an explicit
-    catalytic EC has an empty `accepted_ec` and `model_action=no_write`.
-    Check `accepted_ec` for EC claims, not just `annotation=accept`. Existing
-    NC650 results can be verified without repeating inference. An accepted
-    catalytic annotation does not change GPRs, compartments or flux bounds.
-    Add [`--rank-activities`](docs/reaction-decisions.md#compare-external-references)
-    to this check for a separate within-EC ranking. Unreferenced leaves
-    remain visible, and ties never change an annotation decision.
+    [Citation checks and within-EC reference rankings](docs/reaction-decisions.md)
+    are separate offline audits of completed research scores. Use
+    `python -m src.reaction_decisions` with a separate output directory.
+    These results are labelled `audit_only` and never supply inference inputs.
     Both training commands also accept `--cohort cold-seven --fold N` for
     [unseen enzymes and substrates](docs/ezs-nc650-cold.md). NC650 uses the
     released AP-based schedule in this mode and prohibits checkpoint reuse.
@@ -243,10 +237,10 @@ Usage:
     to reuse verified vectors for identical sequences when updating the snapshot.
   - [EC preparation](docs/ec-handoff.md): `--annotation-backend agd --ez-stage --prepare-only` accepts `--work-dir` or `--fasta`. Only a gene and normalized EC with at least 0.4 source support can retrieve concrete AGD reactions. This mode performs no EZSpecificity inference.
     The [R36 route ledger](docs/ec-handoff.md#r36-route-ledger) preserves every passing gene, including those with no strict match. Signed reaction sides describe available materials, not substrate direction.
-    For new R36 preparations, build the [missing-EC search index](docs/ec-refresh.md)
-    and the [protein-scoped activity supplement](docs/agd-activity.md) under the same resource root.
-    The former fills only missing DeepEC calls. The latter adds no votes.
-    It limits extra leaf equations to matched reference proteins with experimental citations.
+    For R36, build the [missing-EC search index](docs/ec-refresh.md) to fill
+    missing DeepEC calls. The EC index defines candidate equations. To score
+    an [older activity-augmented archive](docs/ezs-nc650-stage.md), prepare
+    again from its original work directory or archived `target/`.
   - [AGD formula audit and generic annotations](docs/agd-formula.md): `python -m src.agd_formula_release` builds a separate database snapshot with traceable R substitutions, inherited EC annotations and closed reaction exports.
   - [AGD open alternatives](docs/agd-formula.md#r4-find-independently-open-equations-for-unresolved-originals): `python -m src.agd_evidence_rescue` audits the outstanding R3 records and exports separately verified native metabolic and transport equations. `find_rescues` requires explicit opt-in for alternatives, including carrier changes.
   - [AGD model pool and family evidence](docs/agd-formula.md#r5-model-pool-and-family-evidence): `python -m src.agd_family_retention` exports unique open columns and separately records verified fatty-chain instances and conditional protein-state equations.

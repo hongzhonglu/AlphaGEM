@@ -7,7 +7,7 @@ import pytest
 
 from src.agd_routes import _FIELDS
 from src.ec_specificity import content_digest, file_digest
-from src.ezs650_inputs import read_inputs
+from src.ezs650_inputs import read_audit_inputs, read_inputs
 
 
 def _bundle(directory, *, empty=False, route_changes=None, orphan=False, duplicate=False,
@@ -91,6 +91,53 @@ def test_standalone_scoped_route_requires_activity_ledger(tmp_path):
     _bundle(tmp_path, route_changes={"basis": "sequence_match:single_protein_ec"})
     with pytest.raises(ValueError, match="activity evidence"):
         read_inputs(tmp_path)
+    with pytest.raises(ValueError, match="activity evidence"):
+        read_audit_inputs(tmp_path)
+
+
+@pytest.mark.parametrize("mode", ["sequence_match", "reference_transfer"])
+def test_archived_routes_are_readable_only_by_explicit_audit(tmp_path, mode):
+    _bundle(tmp_path, route_changes={"basis": mode + ":activity_ec"})
+    ledger = tmp_path / "activity_evidence.tsv"
+    ledger.write_text("gene_id\tec\treaction_id\tmode\tlookup_basis\tresult\n"
+                      f"g\t1.1.1.1\tR\t{mode}\tactivity_ec\tretrieved\n")
+    path = tmp_path / "routes_audit.json"
+    audit = json.loads(path.read_text())
+    audit["sha256"][ledger.name] = file_digest(ledger)
+    path.write_text(json.dumps(audit))
+    with pytest.raises(ValueError, match="offline audit"):
+        read_inputs(tmp_path)
+    assert read_audit_inputs(tmp_path)[-1] == audit
+    ledger.write_text("changed")
+    with pytest.raises(ValueError, match="digest mismatch"):
+        read_audit_inputs(tmp_path)
+    ledger.unlink()
+    with pytest.raises(ValueError, match="offline audit"):
+        read_inputs(tmp_path)
+
+
+def test_even_zero_legacy_additions_require_repreparation(tmp_path):
+    _bundle(tmp_path, prepare=True)
+    ledger = tmp_path / "activity_evidence.tsv"
+    ledger.write_text("gene_id\tec\treaction_id\n")
+    request_path = tmp_path / "ezs_request.json"
+    coverage_path = tmp_path / "coverage_report.json"
+    request = json.loads(request_path.read_text())
+    coverage = json.loads(coverage_path.read_text())
+    del request["request_sha256"]
+    request["inputs"]["activity"] = {"evidence_sha256": file_digest(ledger)}
+    coverage["inputs"] = request["inputs"]
+    coverage["request_sha256"] = request["request_sha256"] = content_digest(request)
+    request_path.write_text(json.dumps(request))
+    coverage_path.write_text(json.dumps(coverage))
+    assert read_audit_inputs(tmp_path)[-1]["handoff_inputs"] == request["inputs"]
+    with pytest.raises(ValueError, match="offline audit"):
+        read_inputs(tmp_path)
+    ledger.unlink()
+    with pytest.raises(ValueError, match="offline audit"):
+        read_inputs(tmp_path)
+    with pytest.raises(FileNotFoundError):
+        read_audit_inputs(tmp_path)
 
 
 @pytest.mark.parametrize("bad", [

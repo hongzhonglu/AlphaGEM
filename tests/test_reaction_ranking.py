@@ -90,11 +90,11 @@ def test_preloaded_references_can_narrow_but_never_bypass_eligibility():
         rank({"g": "M" * 1022 + "B"}, refs)
 
 
-def test_rank_requires_verified_annotation_worklist(tmp_path, capsys):
+def test_rank_is_only_available_in_standalone_audit(tmp_path, capsys):
     out = tmp_path / "out"
     with pytest.raises(SystemExit) as exc:
         ezs650_stage.main(["--annotation-backend", "agd", "--ez-stage", "--ez-model",
                            "nc650-research", "--fasta", "in.faa", "--output-dir", str(out),
                            "--rank-activities"])
     assert exc.value.code == 2 and not out.exists()
-    assert "requires --verify-activities" in capsys.readouterr().err
+    assert "python -m src.reaction_decisions" in capsys.readouterr().err

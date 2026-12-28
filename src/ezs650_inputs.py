@@ -5,6 +5,7 @@ import csv
 from hashlib import sha256
 from io import StringIO
 import json
+import os
 from pathlib import Path
 
 from .agd_routes import _FIELDS, _SIDES, _fallback
@@ -13,6 +14,9 @@ from .function_prescore import THRESHOLD, _EC
 
 
 _FILES = ("reaction_routes.tsv", "route_sequences.json", "reaction_materials.jsonl")
+_ACTIVITY = "activity_evidence.tsv"
+_ARCHIVE_ERROR = ("R36 activity evidence is for offline audit only. Re-prepare with --work-dir "
+                  "using the original work directory or the archived target/ directory.")
 _BLOCKED = {"scope_conflict", "catalytic_scope_conflict", "unverified_ec", "transport",
             "not_ez_ready", "no_specific_equation"}
 
@@ -122,9 +126,26 @@ def _check_request(directory, report, sequences, strict):
         raise ValueError("R36 route assignments or sequences disagree with strict request")
 
 
+def reject_activity_file(directory: Path):
+    """Reject legacy preparations even if the citation ledger only contains a header."""
+    if os.path.lexists(directory / _ACTIVITY):
+        raise ValueError(_ARCHIVE_ERROR)
+
+
 def read_inputs(directory: Path):
-    """Return the original route rows, sequences, reaction sides, and route audit."""
+    """Read a citation-free handoff for scoring."""
+    return _read_inputs(directory, audit_only=False)
+
+
+def read_audit_inputs(directory: Path):
+    """Read historical evidence only for a separate audit of previously scored archives."""
+    return _read_inputs(directory, audit_only=True)
+
+
+def _read_inputs(directory: Path, *, audit_only):
     directory = Path(directory)
+    if not audit_only:
+        reject_activity_file(directory)
     try:
         coverage = directory / "coverage_report.json"
         standalone = directory / "routes_audit.json"
@@ -136,7 +157,11 @@ def read_inputs(directory: Path):
         else:
             report, audit = None, _json(standalone.read_bytes())
         fields = set(audit["sha256"])
-        if (audit["schema"] != "agd-routes-v1" or fields not in (set(_FILES), {*_FILES, "activity_evidence.tsv"})
+        activity_bound = report is not None and "activity" in report["inputs"]
+        if not audit_only and (activity_bound or _ACTIVITY in fields
+                               or "activity" in audit.get("handoff_inputs", {})):
+            raise ValueError(_ARCHIVE_ERROR)
+        if (audit["schema"] != "agd-routes-v1" or fields not in (set(_FILES), {*_FILES, _ACTIVITY})
                 or (report is not None and standalone.exists() and audit != _json(standalone.read_bytes()))):
             raise ValueError("Missing or conflicting R36 route audit")
         data = {}
@@ -154,8 +179,12 @@ def read_inputs(directory: Path):
         strict = _check_routes(routes, sequences, materials, audit)
         scoped = {(r["gene_id"], r["ec"], r["reaction_id"], r["basis"], r["result"])
                   for r in routes if r["basis"].startswith(("sequence_match:", "reference_transfer:"))}
-        if scoped or "activity_evidence.tsv" in data:
-            entries = csv.DictReader(StringIO(data.get("activity_evidence.tsv", "")), delimiter="\t")
+        if scoped and not audit_only:
+            raise ValueError(_ARCHIVE_ERROR)
+        if scoped or _ACTIVITY in data:
+            if report is not None and not activity_bound:
+                raise ValueError("Missing handoff binding for activity evidence")
+            entries = csv.DictReader(StringIO(data.get(_ACTIVITY, "")), delimiter="\t")
             if not scoped or scoped != {(r["gene_id"], r["ec"], r["reaction_id"],
                                          r["mode"] + ":" + r["lookup_basis"], r["result"]) for r in entries}:
                 raise ValueError("Missing or inconsistent activity evidence")

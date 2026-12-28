@@ -30,6 +30,14 @@ Choose exactly one input:
   extends to the route ledger. A request JSON alone has no verified side
   materials. Search/index overrides are disallowed for a prepared input.
 
+Both NC650 modes reject historical handoffs with a protein-specific
+activity supplement, including header-only `activity_evidence.tsv`, bound
+activity metadata or scoped routes. Keep the old bundle intact for
+[offline audit](reaction-decisions.md). For scoring, replace `--prepared-dir`
+with `--work-dir` pointing to the original work directory or the archived
+`prepared/target/` of a FASTA run. This regenerates EC search and routing
+without retraining or rebuilding a model.
+
 For example, reuse a previous preparation:
 
 ```bash

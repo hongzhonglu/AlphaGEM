@@ -1,4 +1,4 @@
-"""Rank cited leaf equations within an EC. Ranking is not a GPR or a vote."""
+"""Offline citation audit only. Within-EC rankings are not model or inference inputs."""
 from collections import Counter, defaultdict
 from math import isfinite
 

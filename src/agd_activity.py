@@ -1,4 +1,4 @@
-"""Join experimental AGD leaves to the matching reference only, after the EC gate."""
+"""Historical target-specific activity supplements for offline audits, never inference."""
 from collections import Counter, defaultdict
 from contextlib import closing
 import csv

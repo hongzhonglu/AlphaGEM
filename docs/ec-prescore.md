@@ -65,17 +65,16 @@ entry point. New FASTA archives are verified against their own manifest.
 
 ## R36 preparation
 
-Install the KO table below, the [Swiss-Prot alignment index](ec-refresh.md)
-and the [activity index](agd-activity.md) before preparing a new FASTA.
-Existing prepared bundles are replayed with their recorded evidence.
+Install the KO table below and the [Swiss-Prot alignment index](ec-refresh.md)
+before preparing a new FASTA.
 Only if a gene has no usable complete DeepEC call, a consensus among close
 alignments can fill its 0.2 slot. This cannot add a CLEAN vote or overwrite
 an existing DeepEC call. See `alignment_consensus` in the evidence table,
 `ec_refresh.tsv` for decisions and `ec_refresh.json` for parameters and hashes.
 PLMSearch and this fallback can share references. Their weights measure
 support under this rule, not independent probabilities. The 0.4 threshold
-is applied before any activity lookup. Activity evidence supplies equations,
-never EC votes.
+is applied before looking up the indexed equations. Target-specific catalytic
+citations supply neither EC votes nor additional equations.
 
 ## eggNOG KO supplement
 

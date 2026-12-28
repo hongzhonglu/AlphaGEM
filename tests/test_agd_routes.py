@@ -4,12 +4,14 @@ from contextlib import closing
 import csv
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
 from src.agd_routes import ReactionRoutes, write_routes
 from src.ec_handoff import _map
 from src.agd_union_interface import _APP_ID, _UNLABELLED
+from src.ezs650_inputs import read_inputs
 
 
 @pytest.fixture
@@ -59,6 +61,41 @@ def r36():
 
 def _passed(gene, ec):
     return dict(gene_id=gene, ec=ec, score=0.4, sources=["eggnog", "plmsearch"])
+
+
+def test_species_preparation_uses_ec_index_without_target_activity(r36, tmp_path, monkeypatch):
+    from src import agd_activity, ec_handoff, function_prescore
+
+    work = tmp_path / "isolate"
+    work.mkdir()
+    for name in ("isolate.fasta", "isolate_homoleft.fasta"):
+        (work / name).write_text(">g\nMGT\n>h\nMAT\n")
+    r36.execute("INSERT INTO meta VALUES('agd_sha256', 'master')")
+
+    def search(work, reference, destination, **kwargs):
+        destination.mkdir()
+        return dict(threshold=0.9, counts={})
+
+    def prescore(work, search, destination, **kwargs):
+        destination.mkdir()
+        report = dict(schema="test", threshold=0.4, weights={}, clean_strict_threshold=0.7,
+                      outputs_sha256={}, counts={})
+        (destination / "report.json").write_text(json.dumps(report))
+        return [_passed(g, "1.1.1.1") for g in sorted(kwargs["targets"])]
+
+    monkeypatch.setattr(ec_handoff, "search_ec", search)
+    monkeypatch.setattr(function_prescore, "prescore", prescore)
+    monkeypatch.setattr(agd_activity, "supplement", lambda *_: pytest.fail("looked up target citation"))
+    prepared = tmp_path / "prepared"
+    ref = SimpleNamespace(manifest={"reference_sha256": "test"})
+    report = ec_handoff.prepare_archive(work, r36, ref, prepared, index_sha256="index", resource_root=tmp_path)
+    rows, seqs, _, audit = read_inputs(prepared)
+    assert seqs == {"g": "MGT", "h": "MAT"}
+    assert report["gene_reactions"] == 4
+    assert {(r["gene_id"], r["reaction_id"]) for r in rows if r["route"] == "retrieved"} == {
+        (gene, rid) for gene in seqs for rid in ("left", "right")}
+    assert "activity" not in audit["handoff_inputs"]
+    assert not (prepared / "activity_evidence.tsv").exists()
 
 
 def test_cross_ec_member_never_inherits_parent_flux_or_generates_a_request(r36, tmp_path):

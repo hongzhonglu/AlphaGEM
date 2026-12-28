@@ -1,4 +1,4 @@
-"""Adjudicate protein–equation annotations. Never infer sites, GPR or flux limits."""
+"""Offline citation audit of existing scores. Outputs are not prediction or model inputs."""
 import argparse
 from collections import Counter, defaultdict
 import csv
@@ -17,7 +17,7 @@ from .ec_refresh import DEFAULT_INDEX, _input_digest, _R36_SHA, _validate
 from .ec_reference import SOURCE_ROWS, SOURCE_SHA
 from .ec_specificity import SOURCE_WEIGHTS, content_digest, file_digest, gene_id
 from .ezs650_ensemble import CHECKPOINT_SHA256, _ORIGIN
-from .ezs650_inputs import read_inputs
+from .ezs650_inputs import read_audit_inputs
 from .ezs650_pairs import research_sequence, write_table
 from .ezs650_research import _ROUTES, _catalogue, _collect
 from .function_prescore import THRESHOLD, _SOURCES
@@ -342,7 +342,7 @@ def decide(catalogue, sequences, candidates, activity, proofs, egg, roles):
                      ";".join(sorted(accepted)), "accept" if accepted_reason else "reject",
                      accepted_reason or ";".join(sorted(reasons)),
                      ";".join(sorted(masters)), ";".join(sorted(pmids)), primary,
-                     *roles[g, r], "require_model_evidence" if accepted else "no_write"))
+                     *roles[g, r], "no_write"))
     return rows, traces
 
 
@@ -404,6 +404,8 @@ def run(root, prepared, scored, output, work=None, *, rank_activities=False):
     if output.exists():
         raise FileExistsError(output)
     work = work or prepared / "target"
+    if any(output.resolve().is_relative_to(folder.resolve()) for folder in (prepared, scored, work)):
+        raise ValueError("Keep offline audit output outside the preparation, scores and work directory")
     targets = _targets(work)
     coverage = json.loads((prepared / "coverage_report.json").read_text())
     manifest = json.loads((prepared / "plmsearch_ec_manifest.json").read_text())
@@ -412,7 +414,7 @@ def run(root, prepared, scored, output, work=None, *, rank_activities=False):
         raise ValueError("Expected Swiss-Prot 2026_04 preparation outside self-exclusion benchmark")
     _verify_inputs(prepared, targets, False, coverage, manifest)
     report = json.loads((prepared / "report.json").read_text())
-    routes, sequences, materials, audit = read_inputs(prepared)
+    routes, sequences, materials, audit = read_audit_inputs(prepared)
     nc = json.loads((scored / "nc650_report.json").read_text())
     if (nc["schema"] != "alphagem-nc650-research-r36-v2" or nc["source"] != "ec_handoff"
             or not _ORIGIN.items() <= nc["model"].items()
@@ -436,7 +438,8 @@ def run(root, prepared, scored, output, work=None, *, rank_activities=False):
     all_pairs, _, _, links = _collect(routes, sequences, designs)
     candidates = {k: v for k, v in all_pairs.items() if not policy.reason(k[1])}
     roles = _roles(scored, sequences, candidates, nc, designs, links)
-    activity = read_activity(prepared / "activity_evidence.tsv")
+    legacy_activity = "activity" in coverage["inputs"]
+    activity = read_activity(prepared / "activity_evidence.tsv") if legacy_activity else {}
     egg = {}
     if targets:
         raw = work / f"test{work.name}.emapper.annotations"
@@ -468,7 +471,8 @@ def run(root, prepared, scored, output, work=None, *, rank_activities=False):
                 reasons[key].add(policy.reason(v["reaction_id"]) if v["route"] in _ROUTES else v["route"])
         write_table(stage / "unmapped_ec.tsv", ("gene_id", "ec", "annotation", "reason"),
                     [(g, e, "reject", ";".join(sorted(reasons[g, e]))) for g, e in sorted(no_leaf)])
-        meta = dict(schema="reaction-annotations-v2", model_write=False, swiss_source_sha256=SOURCE_SHA,
+        meta = dict(schema="reaction-annotations-v3", purpose="audit_only", model_write=False,
+                    legacy_activity_input=legacy_activity, swiss_source_sha256=SOURCE_SHA,
                     request_sha256=coverage["request_sha256"], catalogue_sha256=_MANIFEST,
                     nc650_report_sha256=file_digest(scored / "nc650_report.json"),
                     assignments=len(rows), decisions=dict(Counter(v[5] for v in rows)),
