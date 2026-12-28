@@ -231,6 +231,9 @@ Usage:
     Both training commands also accept `--cohort cold-seven --fold N` for
     [unseen enzymes and substrates](docs/ezs-nc650-cold.md). NC650 uses the
     released AP-based schedule in this mode and prohibits checkpoint reuse.
+    For offline positive/negative audits, see the
+    [binary evaluation contract](docs/ezs-binary-audit.md). It is independent
+    of inference and does not update production thresholds.
     See [AGD structure index and EZSpecificity](docs/agd-specificity.md)
     for direct and inherited EC lookup, the public inference check and
     archived target coverage diagnostic. The optional concrete reaction
