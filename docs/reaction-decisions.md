@@ -1,7 +1,8 @@
 # Verifying a concrete catalytic activity
 
 This optional R36 check answers one question: does the submitted sequence
-have a cited catalytic activity for this leaf equation under the passing EC?
+have a cited catalytic activity for this leaf equation retrieved via a passing EC?
+An EC used to find a reaction is not necessarily an EC reported for that reaction.
 It runs after [EC preparation](ec-handoff.md) and
 [NC650 research scoring](ezs650-research.md). The homology workflow and
 the default CLI are unchanged. The research scorer is still usable alone.
@@ -14,7 +15,10 @@ PLMSearch reference, [DIAMOND refresh index](ec-refresh.md),
 and [NC650 resources](ezs-nc650-stage.md#resources). Build the additional
 read-only catalogue once using the same pinned UniProt activity download
 as the activity supplement, Rhea 143 audit and KEGG crosswalk. The resource
-root can be another checkout containing the assets.
+root can be another checkout containing the assets. Keep the pinned
+`data_available/ec_reference/uniprot_2026_04/source.tsv.gz` at runtime:
+records with partial ECs can disprove a unique sequence match even though
+they are absent from the search index.
 
 ```bash
 conda run -n AlphaGEM python -m src.reaction_evidence_build \
@@ -58,21 +62,34 @@ stop publication. An empty but verified worklist is valid.
 1. Reconcile counted evidence with the per-source columns, EC total and
    route origins. A tool counts once per gene and full EC; the gate is
    **≥0.4**. A parent is never a specific functional label.
-2. Retain separate EC paths even when they converge on one leaf. Accept a
-   path only when the full sequence matches, the same catalytic clause
-   explicitly supplies that EC and an ECO:0000269 PubMed citation, and
-   the verified R36 association is open, strict and not inherited only.
+2. Retain separate EC paths even when they converge on one leaf. Require
+   the full sequence, a verified equation and an ECO:0000269 PubMed citation
+   for that catalytic clause, never just its direction. Accept an EC claim
+   only if that clause explicitly supplies the passing EC and the R36
+   association is open, strict and not inherited only.
    A known reference ID with a conflicting sequence cannot be rescued by
    another ID. An unregistered FASTA ID requires exactly one accession for
-   that full sequence in the EC reference. The same gene can pass for more
-   than one reaction, or none.
+   that full sequence across the entire pinned Swiss-Prot EC source.
+   A gene can pass for multiple reactions, or none.
+
+   If the cited clause omits EC, a single complete protein EC with only
+   compatible partial labels may retrieve the equation. Require that EC
+   to pass, no conflicting explicit activity for that equation and a
+   strict, open, EZ-ready metabolic leaf linked to an existing flux record.
+   The path must be retrieved and non-inherited or an exact supplement
+   matching the same accession, Rhea master, publication set and lookup
+   basis. A transfer alone cannot qualify. Accept the **reaction only**;
+   this never creates an EC association in AGD or a model insertion.
 3. Record other-sequence support from PLMSearch (>0.9) and DIAMOND
    (identity ≥30%, both coverages ≥70%, E ≤1e−10), excluding worklist
    accessions and matching search inputs. Count shared sequences once in
    the union. Only directly mapped eggNOG KEGG reactions provide equation
    support. These channels are correlated; they do not add EC votes.
    A protein's sole compatible EC is a lookup key, never an explicit
-   catalytic EC. Transfer, frequency and NC650 scores do not override step 2.
+   catalytic EC. Resolve transferred PLMSearch ECs before the KO support
+   count, best-hit supplement, transfer check and ranking. A cached external
+   reference set may narrow the eligible pool but cannot add to it.
+   Transfer, frequency and NC650 scores do not override step 2.
 4. Mark non-inherited paths and paths with specific support or an applicable
    target citation as priority for review. If a gene–EC group would be empty,
    keep the entire group in view. This flag never filters the output or
@@ -80,8 +97,12 @@ stop publication. An empty but verified worklist is valid.
 
 Read `annotations/` in integrated mode or the output directory in standalone mode:
 
-- `reaction_annotations.tsv`: one accept/reject per gene and leaf. Only
-  accepted paths contribute to `accepted_ec`, Rhea masters and PMIDs. Scores
+- `reaction_annotations.tsv`: one accept/reject per gene and leaf.
+  **Migration from v1:** `annotation=accept` identifies a cited activity.
+  Use nonempty `accepted_ec` for explicit EC claims. With
+  `reason=cited_reaction_only`, the Rhea master and PMIDs support the reaction,
+  `accepted_ec` is empty and `model_action=no_write`. The `ecs` column lists
+  retrieval paths, never assigned ECs. Scores
   are means of distinct pairs separated by ordinary participants, currency
   and diagnostic drawings. A missing role has an empty mean. Neither sign
   identifies the physiological substrate.
@@ -89,7 +110,9 @@ Read `annotations/` in integrated mode or the output directory in standalone mod
   sequence hashes, accession, direct citations and separate lookup citations.
 - `unmapped_ec.tsv`: passing gene–EC groups without a leaf and their route
   or hierarchy exclusions. Below-gate calls stay in `function_scores.tsv`.
-- `report.json`: cohort counts, decisions and file fingerprints.
+- `report.json`: schema `reaction-annotations-v2`, cohort counts, file
+  fingerprints and separate counts for `accepted_with_explicit_ec` and
+  `accepted_reaction_only`. Their sum is the number of accepted pairs.
 
 A rejection means insufficient evidence for this assertion, not inactivity.
 An acceptance is a **database lookup**, not a prospective prediction.

@@ -219,8 +219,10 @@ Usage:
     [Evaluation](docs/ezs-role-study.md) uses the same rule for predictions,
     legacy annotations and reference labels.
     With a full R36 handoff, add [`--verify-activities`](docs/reaction-decisions.md)
-    to `--ez-model nc650-research` for a sequence- and EC-specific decision
-    per leaf equation, including the cited reference and exclusions. Existing
+    to `--ez-model nc650-research` for a sequence-specific decision per leaf.
+    In `reaction-annotations-v2`, a cited reaction without an explicit
+    catalytic EC has an empty `accepted_ec` and `model_action=no_write`.
+    Check `accepted_ec` for EC claims, not just `annotation=accept`. Existing
     NC650 results can be verified without repeating inference. An accepted
     catalytic annotation does not change GPRs, compartments or flux bounds.
     Add [`--rank-activities`](docs/reaction-decisions.md#compare-external-references)
